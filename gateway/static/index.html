@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="zh-TW" data-lang="" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#121116" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="星語" />
+  <title>星語</title>
+  <link rel="icon" href="/static/favicon.png" />
+  <link rel="apple-touch-icon" href="/static/icon-192.png" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
+  <link rel="stylesheet" href="/static/console/css/base.css" />
+  <link rel="stylesheet" href="/static/console/css/shell.css" />
+  <link rel="stylesheet" href="/static/console/css/pages.css" />
+  <link rel="stylesheet" href="/static/console/css/chat.css" />
+  <link rel="stylesheet" href="/static/console/css/stage.css" />
+  <link rel="stylesheet" href="/static/console/css/home.css" />
+  <script>
+    // before the first paint, so a light screen never flashes in dark mode
+    try {
+      const t = localStorage.getItem("xy.theme") || "dark";
+      if (t === "light" || (t === "auto" && matchMedia("(prefers-color-scheme: light)").matches)) {
+        document.documentElement.dataset.theme = "light";
+        document.querySelector('meta[name="theme-color"]').content = "#d9d8e1";
+      }
+    } catch (_) {}
+  </script>
+  <script type="module" src="/static/console/main.js"></script>
+</head>
+<body>
+  <div id="app"></div>
+</body>
+</html>

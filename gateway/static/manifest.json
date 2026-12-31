@@ -1,0 +1,20 @@
+{
+  "name": "星語 · WatchBot",
+  "short_name": "星語",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#1d1c23",
+  "theme_color": "#121116",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

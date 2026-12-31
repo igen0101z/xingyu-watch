@@ -1,0 +1,8 @@
+# What gitleaks takes for a key, but is none. Name the exact text here: a whole folder could hide a real one.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The name of a type, the name of a parameter, and a key that a test made up"
+targetRules = ["generic-api-key"]
+regexes = ['''^x25519\.X25519PrivateKey$''', '''^voice_tts_api_key=$''', '''^secret_acc_1234567890$''']

@@ -1,0 +1,120 @@
+/* The stage: always night, whatever the theme. The colours follow the character, only the gold stays. */
+:root[data-stage] {
+  --rail: oklch(0.183 calc(0.042 * var(--k)) var(--h)); --line: oklch(0.34 calc(0.09 * var(--k)) var(--h)); --sub: oklch(0.79 calc(0.066 * var(--k)) var(--h));
+  --sel: oklch(0.32 calc(0.083 * var(--k)) var(--h)); --dim: oklch(0.42 calc(0.09 * var(--k)) var(--h));
+  --night: oklch(0.236 calc(0.056 * var(--k)) var(--h)); --beam: oklch(0.282 calc(0.08 * var(--k)) var(--h)); --moon: oklch(0.374 calc(0.104 * var(--k)) var(--h)); --halo: oklch(0.414 calc(0.113 * var(--k)) var(--h));
+  --box: oklch(0.195 calc(0.049 * var(--k)) var(--h)); --edge: oklch(0.6 calc(0.149 * var(--k)) var(--h)); --plate: oklch(0.325 calc(0.085 * var(--k)) var(--h)); --hollow: oklch(0.262 calc(0.068 * var(--k)) var(--h));
+  --gold: #ffd84d; --ink: oklch(0.26 calc(0.09 * var(--k)) var(--h));
+}
+.chat.is-stage { display: block; overflow: hidden; background: var(--night); font-family: var(--round); font-size: 18px; }
+.is-stage .art { position: absolute; inset: 0; height: auto; background: none; --face: 0.5 0.369 0.169; }
+.is-stage .portrait { left: 50%; right: auto; bottom: 60px; width: min(100%, 1040px); transform: translateX(-50%); } /* it ends behind the box */
+.is-stage .thread { stroke: oklch(0.77 calc(0.098 * var(--k)) var(--h)); stroke-width: 2; }
+.is-stage .star { fill: oklch(0.943 calc(0.028 * var(--k)) var(--h)); }
+.beam { fill: var(--beam); }
+.moon { fill: var(--moon); }
+.halo { fill: none; stroke: var(--halo); stroke-width: 3; }
+.gold { fill: var(--gold); }
+
+.st { position: absolute; inset: 0; display: flex; flex-direction: column; pointer-events: none; }
+.st button, .st input, .st select, .st-log, .st-line { pointer-events: auto; }
+.cut { clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.edge { clip-path: polygon(16px 0, 100% 0, 100% 100%, 0 100%); }
+:root[data-stage] .toasts { top: 24px; bottom: auto; }
+.st :focus-visible { outline: 3px solid var(--gold); outline-offset: -5px; }
+.st-head { display: none; }
+
+.st-log { position: absolute; left: 32px; top: 40px; width: min(392px, 30%); display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.st-log p { max-width: 100%; padding: 11px 32px; background: var(--plate); font-size: 17px; line-height: 1.6; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.st-log .is-mine { align-self: flex-end; padding: 9px 30px; background: var(--fill); color: #fff; }
+
+.st-top { align-self: flex-end; display: flex; padding-top: 32px; }
+.st-top button { display: flex; align-items: center; gap: 9px; height: 50px; padding: 0 34px; background: var(--plate); }
+.st-top > * + * { margin-left: -8px; }
+.st-language select { height: 50px; padding: 0 28px 0 59px; border-radius: 0; background: var(--plate); font-weight: 400; }
+.st-language .icon { left: 32px; }
+.st-top .edge { padding-right: 28px; }
+.st-top button:hover, .st-crew button:hover { filter: brightness(1.25); }
+.st-swap { display: none !important; }
+
+.st-crew { position: absolute; right: 28px; bottom: calc(50% - 128px); max-width: 34%; text-align: right; } /* more rows grow upwards */
+.st-crew h3 { margin-bottom: 8px; font-size: 18px; font-weight: 400; }
+.st-crew div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px 0; max-height: 46vh; overflow: auto; }
+.st-crew button { width: 64px; height: 92px; background: var(--plate); overflow: hidden; }
+.st-crew button + button { margin-left: -8px; }
+.st-crew .face { margin-left: -14px; border-radius: 0; background: none; }
+
+.st-box { margin-top: auto; padding: 0 clamp(12px, 2.4vw, 32px) 26px; }
+.st-name { display: flex; align-items: stretch; max-width: calc(66% - 60px); margin: 0 0 -2px 12px; } /* beside the others */
+.st-name h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 50px 9px 36px; background: var(--gold); color: var(--ink); font: 900 30px/1.4 var(--sans); }
+.st-name p { display: flex; flex: none; white-space: nowrap; align-items: center; gap: 13px; margin-left: -12px; padding: 0 34px; background: var(--plate); }
+.gems { display: flex; align-items: center; gap: 8px; }
+.gems i { width: 13px; height: 13px; border: 2px solid var(--gold); transform: rotate(45deg) scale(0.9); }
+.gems i.is-on { background: var(--gold); transform: rotate(45deg); }
+.st-name .gain { color: var(--gold); }
+.st-name .gain.bad { color: #ffb4ad; }
+.st-frame { padding-top: 3px; background: var(--edge); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 34px), calc(100% - 34px) 100%, 0 100%); }
+.st-frame > div { padding: 24px clamp(18px, 3.2vw, 48px) 26px; background: var(--box); }
+.st-line { min-height: 88px; max-height: 30vh; overflow: auto; font-size: 27px; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; text-wrap: balance; }
+.st-line.is-long { padding-bottom: 14px; font-size: 21px; text-wrap: pretty; mask-image: linear-gradient(#000 calc(100% - 24px), transparent); }
+.st-spoken { display: flex; gap: 10px; max-height: 15vh; overflow: auto; margin-top: 4px; padding-top: 11px; border-top: 1px solid var(--off); color: var(--sub); font-size: 17px; line-height: 1.6; overflow-wrap: anywhere; pointer-events: auto; }
+.st-spoken .icon { flex: none; margin-top: 5px; }
+.st-spoken span { min-width: 0; }
+.is-stage .composer { gap: 12px; margin-top: 12px; padding: 0; }
+.is-stage .say { height: 54px; border: 0; border-bottom: 3px solid var(--edge); border-radius: 0; background: var(--hollow); font-size: 20px; }
+.is-stage .say:focus { border-color: var(--gold); outline: none; }
+.is-stage .pat, .is-stage .round { width: auto; height: 54px; padding: 0 40px; border-radius: 0; clip-path: polygon(16px 0, 100% 0, calc(100% - 16px) 100%, 0 100%); }
+.is-stage .pat { background: var(--plate); color: var(--text); font-weight: 400; font-size: 19px; }
+.is-stage .round { display: flex; align-items: center; gap: 10px; background: var(--gold); color: var(--ink); font: 900 20px/1 var(--sans); }
+.is-stage .round span { position: static; width: auto; height: auto; clip-path: none; }
+.is-stage .mic.is-on { background: linear-gradient(90deg, #fff calc(var(--loud) * 100%), var(--gold) 0); box-shadow: none; }
+
+@media (max-width: 1180px) {
+  .st-log { width: auto; left: auto; right: 10px; top: auto; bottom: 100%; align-items: flex-end; }
+  .st-log p { display: none; }
+  .st-log .is-mine:last-child { display: block; margin-bottom: 10px; }
+  .st-crew { display: none; }
+  .st-name { max-width: calc(100% - 12px); }
+  .st-swap { display: flex !important; }
+  .st-box { position: relative; }
+  :root[data-stage] .toasts { top: calc(88px + var(--top, 0px)); }
+}
+@media (max-aspect-ratio: 1) {
+  .is-stage .art { --face: 0.5 0.37 0.135; }
+  .orb { transform: scale(0.72); transform-origin: 674px 356px; }
+}
+@media (max-width: 760px) {
+  .is-stage .art { --face: 0.5 0.4 0.13; }
+  .orb { transform: scale(0.64); }
+  .stars { transform: translate(40px, 92px) scale(0.88); }
+  .st { font-size: 17px; }
+  .st-head { position: absolute; left: 18px; top: calc(18px + var(--top, 0px)); display: flex; align-items: center; gap: 10px; }
+  .st-head img { width: 44px; height: 44px; border-radius: 13px; }
+  .st-head > div > b { display: block; font-size: 20px; font-weight: 400; line-height: 1.2; }
+  .st-head .readings { display: flex; flex-wrap: wrap; gap: 2px 9px; max-width: 150px; font: 700 13px/1.4 var(--sans); }
+  .st-top { padding-top: calc(20px + var(--top, 0px)); }
+  .st-top button { height: 46px; padding: 0 26px; font-size: 16px; }
+  .st-language, .st-top .edge span { display: none !important; }
+  .st-top .edge { padding: 0 20px 0 24px; }
+  .st-box { padding: 0; }
+  .st-name h2 { padding: 5px 30px 6px 24px; font-size: 23px; }
+  .st-name p { gap: 10px; margin-left: -9px; padding: 0 24px; font-size: 15px; }
+  .st-score { display: none; }
+  .gems { gap: 6px; }
+  .gems i { width: 10px; height: 10px; }
+  .st-frame { clip-path: none; }
+  .st-frame > div { padding: 16px 18px 18px; }
+  .st-line { min-height: 68px; font-size: 21px; line-height: 1.6; }
+  .st-line.is-long { font-size: 18px; }
+  .st-spoken { max-height: 11vh; padding-top: 8px; font-size: 14px; }
+  .st-spoken .icon { margin-top: 3px; }
+  .is-stage .composer { gap: 6px; margin-top: 10px; padding: 0; border: 0; border-radius: 0; background: none; }
+  .is-stage .say { height: 48px; padding: 0 14px; font-size: 18px; }
+  .is-stage .pat, .is-stage .round { height: 48px; padding: 0 20px; font-size: 17px; order: 0; }
+  .is-stage .round { width: 66px; padding: 0; justify-content: center; }
+  .is-stage .round span { display: none; }
+  .is-stage .pat .icon { display: none; }
+  .is-stage .pat span { position: static; width: auto; height: auto; clip-path: none; }
+  :root[data-stage] .tabs { padding-top: 6px; background: var(--rail); }
+  :root[data-stage] .tabs a[aria-current] { color: var(--gold); }
+}

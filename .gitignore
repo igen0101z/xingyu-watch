@@ -1,0 +1,94 @@
+# ==================== SECRETS, CREDENTIALS & PERSONAL DATA ====================
+# OAuth credentials & tokens (never commit!)
+client_secret_*.json
+*gcp-oauth*
+*gcal-tokens*
+*credentials*.json
+*muse_pairing*.json
+muse_pairing_bundle.json
+pairing.json
+identity.json
+sdk_token
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.ppk
+id_rsa*
+id_ed25519*
+
+# Environment files (keep .env.example)
+.env
+.env.*
+gateway/.env
+gateway/.env.*
+voice-cpu/.env
+voice-cpu/.env.*
+!.env.example
+!gateway/.env.example
+!voice-cpu/.env.example
+
+# Everything the Gateway keeps: conversations, memories, keys, characters, drawings and voices
+gateway/data/
+
+# Databases, recordings and drawings in work, wherever they are
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.wav
+*.mp3
+*.m4a
+*.flac
+*.ogg
+*.opus
+*.aac
+*.psd
+
+# ==================== PYTHON / GATEWAY BUILD & CACHE ====================
+gateway/.venv/
+gateway/.python/
+gateway/.uv/
+voice-cpu/.venv/
+voice-cpu/.python/
+voice-cpu/.uv/
+voice-cpu/models/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# ==================== ANDROID / WEAR OS (GRADLE) ====================
+wear-app/.gradle/
+wear-app/.kotlin/
+wear-app/build/
+wear-app/app/build/
+wear-app/local.properties
+wear-app/app/libs/*.jar
+wear-app/app/src/main/jniLibs/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+.idea/
+*.iml
+
+# ==================== OS & EDITOR NOISE ====================
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+*.bak

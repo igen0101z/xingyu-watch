@@ -1,0 +1,35 @@
+# Text chat only: docker compose up -d
+# With speech on this host's CPU: docker compose --profile voice-cpu up -d (downloads about 572 MB of models the first time)
+#   For fewer languages, add VOICE_CPU_COMPONENTS=asr,zh to .env in this folder (choose from asr, zh, ja)
+#   Then choose "The Gateway's host (CPU)" in Settings → Speech
+services:
+  watchbot-gateway:
+    build: ./gateway
+    container_name: watchbot-gateway
+    restart: unless-stopped
+    ports:
+      - "${WATCHBOT_PORT:-18765}:18765"
+    volumes:
+      - ./gateway/data:/app/data
+    environment:
+      - TZ=${TZ:-Asia/Taipei}
+      - WATCHBOT_ACCESS_TOKEN=${WATCHBOT_ACCESS_TOKEN:-}
+      - WATCHBOT_ALLOW_WEB_STDIO_MCP=${WATCHBOT_ALLOW_WEB_STDIO_MCP:-0}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"  # to reach models on the host, such as Ollama; Linux needs this line
+
+  voice-cpu:
+    build: ./voice-cpu
+    container_name: watchbot-voice-cpu
+    profiles: ["voice-cpu"]
+    restart: unless-stopped
+    volumes:
+      - voice-cpu-models:/app/models
+    environment:
+      - TZ=${TZ:-Asia/Taipei}
+      - VOICE_CPU_COMPONENTS=${VOICE_CPU_COMPONENTS:-asr,zh,ja}
+      - VOICE_CPU_KOKORO_VARIANT=${VOICE_CPU_KOKORO_VARIANT:-fp16}
+      - VOICE_CPU_THREADS=${VOICE_CPU_THREADS:-4}
+
+volumes:
+  voice-cpu-models:

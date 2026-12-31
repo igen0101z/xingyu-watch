@@ -1,0 +1,6 @@
+-r requirements.txt
+pytest>=8.3.0
+# Several tests at the same time: pytest tests -n 4
+pytest-xdist>=3.6.0
+# Browser tests in tests/ui (they use the installed Chrome)
+playwright>=1.48.0

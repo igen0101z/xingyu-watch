@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Network Security Config does not support RFC 1918 CIDR subnet wildcards
+  (e.g. 192.168.0.0/16) in <domain-config>. Cleartext is permitted at the OS layer
+  solely for user-configured home LAN gateways, while GatewayClient and RigSyncManager
+  strictly enforce TLS (wss:// / https://) for all non-LAN hosts in app code.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

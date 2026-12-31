@@ -1,0 +1,150 @@
+# Installation guide
+
+[中文](INSTALL.zh-TW.md) · [Back to README](../README.md)
+
+- [Docker](#docker)
+- [Without Docker](#without-docker)
+- [Character and model](#character-and-model)
+- [Speech](#speech)
+- [Watch](#watch)
+- [Access key and security](#access-key-and-security)
+- [Updating](#updating)
+- [Meta Muse (beta)](#meta-muse-beta)
+
+## Docker
+
+```bash
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch
+docker compose up -d
+docker compose logs watchbot-gateway
+```
+
+On the first start, the logs show an access key. Open `http://<host IP>:18765` and sign in with it. You can then set a password that is easier to remember.
+
+## Without Docker
+
+### Debian, Ubuntu
+
+Run as root. This installs a service that starts with the system, and shows the access key. If the system’s Python is older than 3.11 (as on Ubuntu 22.04), a newer one is downloaded into this folder only.
+
+```bash
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch/gateway
+bash deploy/install-lxc.sh
+```
+
+### Windows
+
+Requires Python 3.11 or later. Select **Add python.exe to PATH** when you install it. If you already have an older version, a newer one is downloaded into this folder only.
+
+```powershell
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch\gateway
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+Open `http://localhost:18765` on the same computer. To connect a watch or other devices, generate an access key in **Settings → Watch & network**.
+
+## Character and model
+
+The first time you open the console, it asks whether to download the avatars. They have their own license, and you can skip them. Then you choose a character.
+
+Then go to **Settings → Chat models**, enter an API key or the address of your local model, choose a model from the list, and select **Test connection**.
+
+> With Docker and a model on the same host (such as Ollama), use `host.docker.internal` instead of `127.0.0.1` in the address. On Linux, the model service also has to accept connections from other devices. For Ollama, set `OLLAMA_HOST=0.0.0.0`.
+
+## Speech
+
+You can chat by text without it. Gemini Live does not need a separate speech service.
+
+| Service | For | Voice cloning |
+|---|---|---|
+| `voice-cpu` | No Mac and no graphics card | No, built-in voices only |
+| oMLX | Macs with Apple silicon | Yes |
+| vLLM-Omni, SGLang-Omni | NVIDIA graphics cards (not yet tested on real hardware) | Yes |
+| OpenAI-compatible cloud services | Not hosting it yourself | No |
+
+**Adding `voice-cpu`**: run this in the `xingyu-watch` folder. The first time, it downloads about 572 MB of models and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
+
+```bash
+docker compose --profile voice-cpu up -d
+```
+
+Then go to **Settings → Speech**, choose **The Gateway’s host (CPU)**, select **Use as main service** and save. To run it without Docker, see [`voice-cpu`](../voice-cpu/README.md).
+
+> Browsers only allow the microphone over HTTPS or on `localhost`. To talk from another device, set up HTTPS first, or use the watch.
+
+## Watch
+
+You need a **round** Wear OS watch with Wear OS 3 (API 30) or later. It has only been tested on a Galaxy Watch 8 (Wear OS 6) so far.
+
+Prebuilt APKs are not available yet, so you need to build the app yourself. Install [Android Studio](https://developer.android.com/studio) first (JDK 17 or later, Android SDK 36).
+
+1. On the watch, go to **Settings → About watch → Software information** and tap **Software version** 7 times. Then turn on **ADB debugging** and **Wireless debugging** in **Developer options**.
+2. Build and install the app from the `xingyu-watch` folder.
+
+   Windows:
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <watch IP:pairing port> -PairCode <pairing code> -WatchAddress <watch IP:connection port>
+   ```
+
+   macOS, Linux (set `JAVA_HOME` and `ANDROID_HOME` first; `adb` is in the `platform-tools` folder of the Android SDK):
+
+   ```bash
+   cd wear-app
+   ./gradlew assembleDebug
+   adb pair <watch IP:pairing port>
+   adb connect <watch IP:connection port>
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+3. In the console, go to **Settings → Watch & network** and select **Connect watch**.
+4. Open **XingYu** on the watch, choose **Pair** and enter the address shown in the console. Then type the 6-digit code from the watch into the console.
+
+### On the watch
+
+| Action | Result |
+|---|---|
+| Tap or hold the round button at the bottom | Speak. Tap during playback to stop |
+| Hold the date at 10 o’clock | Switch characters |
+| Hold the battery level at 2 o’clock | Switch languages |
+| Tap the time at 12 o’clock | Settings |
+| Tap or hold the character | Pat on the head |
+
+## Access key and security
+
+- Until an access key is set, only connections from the same host are accepted. If the host has no browser, run `ssh -L 18765:127.0.0.1:18765 <host>` on your computer and open `http://localhost:18765`.
+- **Set an access key before you use a reverse proxy.** When the proxy runs on the same host and there is no key, people from outside can be taken for the host itself and get in without signing in. On Windows there is no key at first.
+- To choose the key yourself, set `WATCHBOT_ACCESS_TOKEN` in `.env` (in the main folder for Docker, otherwise in `gateway/`).
+- Once you change the key in the console, the one in `.env` stops working, even after a restart.
+- **Forgotten password**: sign in with the access key and set a new password in **Settings → Watch & network**.
+- **Forgotten key**: look for `watchbot_access_token` in `gateway/data/runtime_config.json`. If it is not there, or if that key does not work, look in `.env` (in the main folder for Docker, otherwise in `gateway/`). You can also set a new `WATCHBOT_ACCESS_TOKEN` in `.env` and restart the Gateway (with Docker, run `docker compose up -d`).
+- To connect from outside, use a reverse proxy with HTTPS or a VPN. Do not expose the port to the internet. Give the watch the final address: it does not follow redirects.
+- Connections inside your network over `http://` and `ws://` are not encrypted: others on the same network may be able to read conversations and the access key. On a network you do not trust, use HTTPS or a VPN.
+- Local MCP servers run commands on the host, so by default they cannot be added or changed from the web console. When you need to, set `WATCHBOT_ALLOW_WEB_STDIO_MCP=1` in `.env`, and set it back to `0` afterwards. Restart the Gateway after each change (with Docker, run `docker compose up -d`).
+- See [SECURITY.md](../SECURITY.md) for how to report a vulnerability.
+
+## Updating
+
+Conversations, memories and settings are in `gateway/data/`. A key that you set yourself is in `.env`. Before you update, stop the Gateway and back up both.
+
+| Installed with | Run in the `xingyu-watch` folder |
+|---|---|
+| Docker | `git pull`, then `docker compose up -d --build` (with `voice-cpu`, add `--profile voice-cpu` before `up`) |
+| Debian, Ubuntu | `git pull`, then `bash gateway/deploy/install-lxc.sh` |
+| Windows | Close the Gateway, run `git pull`, then `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
+| Watch | After `git pull`, build and install the app again as in step 2 of [Watch](#watch). You do not need to pair it again |
+
+## Meta Muse (beta)
+
+Talk on your watch with the companion from your own Muse app. The Muse app manages its personality, memories and tools.
+
+You need a Linux device with Bluetooth (such as a Raspberry Pi) and your own [SDK token](https://gadgets.muse.ai/settings/sdk-tokens). Copy `scripts/muse-pair-linux.sh` to that device and run `bash muse-pair-linux.sh` there to pair once, then import the `muse_pairing_bundle.json` it creates in the console.
+
+> Do not use a device that already runs Muse Gadget. The script pairs it again, turns off its service and deletes its pairing data.
+
+- Under Meta’s [terms](https://gadgets.muse.ai/sdk-terms), an SDK token is only for your own account and non-commercial use. Do not share the token or the pairing file.
+- This is not an officially supported product, and it may change or stop working at any time. This project is not affiliated with or endorsed by Meta.
+- After you clear the pairing in the console, also remove the device in the Muse app on your phone, under **Settings → Devices**.

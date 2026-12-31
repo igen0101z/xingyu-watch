@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "17 3 * * 1"  # every Monday: holes in packages become known without a push
+
+permissions:
+  contents: read
+
+# A newer push makes the checks of the one before it pointless
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# With "bash" written here, a failure on the left side of a | counts too
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gateway-test:
+    name: Gateway Pytest & Static JS Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: gateway/requirements*.txt
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Install Gateway dev dependencies
+        working-directory: gateway
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run Gateway pytest suite
+        working-directory: gateway
+        # a test that hangs says after two minutes where it is
+        run: pytest tests/ -q -n 2 --ignore=tests/ui -o faulthandler_timeout=120
+
+      - name: Verify Web Console JS syntax
+        run: |
+          find gateway/static/console gateway/static/portrait.js gateway/static/rig.js -name '*.js' | while read -r f; do
+            node --input-type=module --check < "$f" || { echo "$f"; exit 1; }
+          done
+
+  secrets:
+    name: No keys in any commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --config /repo/.gitleaks.toml --redact --no-banner --verbose
+
+  packages:
+    name: No known holes in the packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Run pip-audit
+        # GHSA-rr9w-vmjp-9cg9 (Pillow) has no fixed version yet. It needs a whole-number division in ImageMath, which nothing here does.
+        run: |
+          pip install pip-audit
+          pip-audit -r gateway/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
+          pip-audit -r voice-cpu/requirements.txt --ignore-vuln GHSA-rr9w-vmjp-9cg9
+
+  # Nine tenths of the time of all tests: shared out among six machines
+  gateway-ui-test:
+    name: Console in the browser (${{ matrix.part }}/6)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: gateway/requirements*.txt
+
+      - name: Install Gateway dev dependencies
+        working-directory: gateway
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run the browser tests of this part
+        working-directory: gateway
+        env:
+          WATCHBOT_UI_PART: ${{ matrix.part }}/${{ strategy.job-total }}
+        run: pytest tests/ui -q -n 2 -o faulthandler_timeout=120
+
+  docker-image:
+    name: Docker image started for the first time
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build it and start it with an empty folder
+        run: |
+          docker build -t watchbot-gateway gateway
+          mkdir /tmp/data
+          docker run -d --name gateway -p 18765:18765 -v /tmp/data:/app/data watchbot-gateway
+          for i in $(seq 40); do curl -sf http://127.0.0.1:18765/api/health && break; sleep 1; done
+          curl -sf http://127.0.0.1:18765/api/health
+
+      - name: Sign in with the key from the log and make the first character
+        run: |
+          key=$(docker logs gateway | grep -oE '^ {6}[A-Za-z0-9_-]{32}$' | tr -d ' ')
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18765/api/rigs)" = 401
+          ask() { curl -sf -H "Authorization: Bearer $key" -H "Content-Type: application/json" "http://127.0.0.1:18765$1" "${@:2}"; }
+          ask /api/rigs | jq -e '.rigs == {}'
+          ask /api/drawings | jq -e '.state == "missing"'
+          ask /api/profiles | jq -e '.profiles == []'
+          ask /api/profiles -d '{"template": "gpt", "name": "霜月", "model_profile_id": "qwen"}' | jq -e '.profile.id == "gpt" and .active_id == "gpt"'
+
+      - name: What went wrong
+        if: failure()
+        run: docker logs gateway
+
+  voice-cpu-test:
+    name: CPU Voice Service Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: voice-cpu
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: voice-cpu/requirements.txt
+
+      - name: Install packages (no models)
+        run: pip install -r requirements.txt pytest httpx
+
+      - name: Run tests
+        run: pytest tests/ -q
+
+      - name: Check install scripts
+        run: shellcheck install.sh uninstall.sh entrypoint.sh
+
+  wear-build:
+    name: Wear OS Debug Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Run Wear OS Unit Tests & Assemble Debug APK
+        working-directory: wear-app
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug --no-daemon

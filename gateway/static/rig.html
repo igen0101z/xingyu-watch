@@ -1,0 +1,142 @@
+<!DOCTYPE html>
+<html lang="zh-TW" data-lang="" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#121116" />
+  <title></title>
+  <link rel="icon" type="image/png" href="/static/favicon.png" />
+  <link rel="stylesheet" href="/static/vendor/fonts/fonts.css" />
+  <link rel="stylesheet" href="/static/console/css/base.css" />
+  <link rel="stylesheet" href="/static/rig.css" />
+  <script>
+    // before the first paint, so a light screen never flashes in dark mode; look.js takes over afterwards
+    try {
+      const t = localStorage.getItem("xy.theme") || "dark";
+      if (t === "light" || (t === "auto" && matchMedia("(prefers-color-scheme: light)").matches)) document.documentElement.dataset.theme = "light";
+    } catch (_) {}
+  </script>
+</head>
+<body>
+  <div class="studio-shell">
+    <header class="studio-bar">
+      <a href="/" id="rigBackLink" class="btn"><i data-icon="back"></i><span data-t="chat"></span></a>
+      <script>if (new URLSearchParams(location.search).get("embed") === "1") document.getElementById("rigBackLink").hidden = true;</script>
+      <div id="rigCharTabs" class="who-slot"></div>
+      <div class="seg" role="group" data-label="drag">
+        <button id="btnModeTrack" type="button" class="active" data-tip="lookTip"><i data-icon="character"></i><span data-t="look"></span></button>
+        <button id="btnModePan" type="button" data-tip="placeTip"><i data-icon="stage"></i><span data-t="place"></span></button>
+      </div>
+      <button id="btnToggleWatchMask" type="button" class="chip active"><i data-icon="watch"></i><span data-t="frame"></span></button>
+      <button id="btnToggleMesh" type="button" class="chip" data-t="mesh"></button>
+      <button id="btnResetPose" type="button" class="btn" data-t="reset"></button>
+      <span id="fpsCounter" class="fps">-- FPS</span>
+      <button id="btnSaveSync" type="button" class="btn fill" data-label="save"><b data-t="save"></b><b data-t="saveShort"></b></button>
+    </header>
+
+    <div class="studio-body">
+      <!-- Left: import, expressions, motions -->
+      <aside class="panel">
+        <section class="group" id="reimport">
+          <h3 data-t="again"></h3>
+          <div class="card">
+            <div id="dropZone" class="drop-zone">
+              <i data-icon="download"></i>
+              <p data-t="againWhy"></p>
+              <input id="fileInput" type="file" accept=".psd,.png,image/png" multiple hidden />
+              <button id="btnPickFiles" class="btn soft" type="button" data-t="choose"></button>
+              <span class="sub" data-t="files"></span>
+            </div>
+            <p id="importStatus" class="sub"></p>
+            <p id="staysNote" class="sub hidden" data-t="builtin"></p>
+            <button id="btnDeleteRig" class="btn danger hidden" type="button"><i data-icon="trash"></i><span data-t="remove"></span></button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 data-t="faces"></h3>
+          <div class="card choices">
+            <button type="button" class="preset-btn active" data-emo="neutral" data-t="neutral"></button>
+            <button type="button" class="preset-btn" data-emo="happy" data-t="happy"></button>
+            <button type="button" class="preset-btn" data-emo="shy" data-t="shy"></button>
+            <button type="button" class="preset-btn" data-emo="excited" data-t="excited"></button>
+            <button type="button" class="preset-btn" data-emo="surprised" data-t="surprised"></button>
+            <button type="button" class="preset-btn" data-emo="thinking" data-t="thinking"></button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 data-t="moves"></h3>
+          <div class="card choices">
+            <button type="button" class="motion-btn" data-motion="nod" data-t="nod"></button>
+            <button type="button" class="motion-btn" data-motion="tilt" data-t="tilt"></button>
+            <button type="button" class="motion-btn" data-motion="talk" data-t="talk"></button>
+            <button type="button" class="motion-btn" data-motion="breeze" data-t="breeze"></button>
+            <button type="button" class="motion-btn" data-motion="pet" data-t="pat"></button>
+            <button id="btnResetPoseSmall" type="button" data-t="reset"></button>
+          </div>
+        </section>
+      </aside>
+
+      <!-- Middle: WebGL layers, and what is drawn over them -->
+      <main class="viewport">
+        <div class="stage-wrap">
+          <canvas id="rigCanvas" width="720" height="720"></canvas>
+          <canvas id="overlayCanvas" width="720" height="720"></canvas>
+        </div>
+        <div id="emptyOverlay" class="empty-overlay">
+          <div class="empty-card">
+            <h2 data-t="none"></h2>
+            <p data-t="noneWhy"></p>
+          </div>
+        </div>
+        <div id="toastBanner" class="toast hidden" role="status"></div>
+      </main>
+
+      <!-- Right: sliders and layers -->
+      <aside class="panel">
+        <section class="group">
+          <div class="sec-head"><h3 data-t="onWatch"></h3><button id="btnAutoFrame" class="btn small" type="button" data-t="autoFrame"></button></div>
+          <div class="card">
+            <label class="slider"><span data-t="size"></span><input id="slScale" type="range" min="0.5" max="3.2" step="0.02" value="1.45" /><em id="valScale">1.45</em></label>
+            <label class="slider"><span data-t="sideways"></span><input id="slOffX" type="range" min="-0.6" max="0.6" step="0.01" value="0" /><em id="valOffX">0.00</em></label>
+            <label class="slider"><span data-t="upDown"></span><input id="slOffY" type="range" min="-0.6" max="0.95" step="0.01" value="0.24" /><em id="valOffY">0.24</em></label>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 data-t="preview"></h3>
+          <div class="card">
+            <label class="slider"><span data-t="turnX"></span><input id="slHeadX" type="range" min="-1" max="1" step="0.02" value="0" /><em id="valHeadX">0.00</em></label>
+            <label class="slider"><span data-t="turnY"></span><input id="slHeadY" type="range" min="-1" max="1" step="0.02" value="0" /><em id="valHeadY">0.00</em></label>
+            <label class="slider"><span data-t="lean"></span><input id="slHeadZ" type="range" min="-1" max="1" step="0.02" value="0" /><em id="valHeadZ">0.00</em></label>
+            <label class="slider"><span data-t="mouthOpen"></span><input id="slMouth" type="range" min="0" max="1" step="0.02" value="0" /><em id="valMouth">0.00</em></label>
+            <label class="slider"><span data-t="blushDepth"></span><input id="slBlush" type="range" min="0" max="1" step="0.02" value="0.15" /><em id="valBlush">0.15</em></label>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 data-t="motion"></h3>
+          <div class="card">
+            <label class="slider"><span data-t="breath"></span><input id="slBreath" type="range" min="0" max="2" step="0.05" value="1" /><em id="valBreath">1.00</em></label>
+            <label class="slider"><span data-t="hairSway"></span><input id="slHairSway" type="range" min="0" max="2.5" step="0.05" value="1" /><em id="valHairSway">1.00</em></label>
+            <label class="slider"><span data-t="earSway"></span><input id="slEarSway" type="range" min="0" max="2.5" step="0.05" value="1" /><em id="valEarSway">1.00</em></label>
+            <label class="slider"><span data-t="headRange"></span><input id="slHeadRange" type="range" min="0.2" max="2" step="0.05" value="1" /><em id="valHeadRange">1.00</em></label>
+            <label class="slider"><span data-t="blushY"></span><input id="slBlushY" type="range" min="0.1" max="0.8" step="0.005" value="0.30" /><em id="valBlushY">0.30</em></label>
+            <label class="slider"><span data-t="mouthY"></span><input id="slMouthY" type="range" min="0.1" max="0.85" step="0.005" value="0.33" /><em id="valMouthY">0.33</em></label>
+            <label class="flip"><span data-t="shyLayer"></span><input id="chkOverlayShy" type="checkbox" role="switch" checked /></label>
+            <label class="flip"><span data-t="mouthLayer"></span><input id="chkOverlayMouth" type="checkbox" role="switch" checked /></label>
+          </div>
+        </section>
+
+        <section class="group">
+          <h3 id="layerCount"></h3>
+          <div id="layerList" class="card layer-list"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script type="module" src="/static/rig.js"></script>
+</body>
+</html>

@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Made by scripts/make_zh_cn.py from values-zh-rTW: do not edit -->
+<resources>
+    <!-- Messages at the bottom of the main screen -->
+    <string name="app_name">星语</string>
+    <string name="avatar_synced">已同步 %1$s 立绘</string>
+    <string name="connection_updated">已更新 Gateway 连接设置</string>
+    <string name="paired_and_connected">已配对并连接</string>
+    <string name="reconnecting">正在重新连接…</string>
+    <string name="connecting_remote">正在连接至外网…</string>
+    <string name="tap_time_to_set_up">尚未连接，请点击时间进行设置</string>
+    <string name="allow_microphone">请允许麦克风权限</string>
+    <string name="microphone_failed">无法使用麦克风</string>
+    <string name="gateway_not_connected">尚未连接到 Gateway</string>
+    <string name="switched_to">已切换至%1$s</string>
+    <string name="no_character">尚未添加角色</string>
+    <string name="spoken_zh">中文</string>
+    <string name="spoken_ja">日语</string>
+    <string name="spoken_en">英语</string>
+    <string name="clearing_conversation">正在清空对话…</string>
+    <string name="recording_not_sent">连接中断，录音未发送</string>
+    <string name="recording_dropped">对话已中断，录音未发送</string>
+    <string name="switched_to_not_sent">已切换至%1$s，录音未发送</string>
+    <string name="dizzy">哇呀…主人别晃了，眼前在转圈圈呢…</string>
+    <string name="dizzy_cat">呜哇哇～天旋地转啦喵！@_@</string>
+    <string name="synced_address_and_key">已同步外网地址与密钥</string>
+    <string name="synced_key">已同步访问密钥</string>
+    <string name="synced_address">已同步外网地址</string>
+    <string name="key_rejected">密钥验证失败，请重新配对</string>
+    <string name="replaced_by_another">已连接其他手表</string>
+    <string name="not_connected_yet">尚未连接</string>
+    <string name="address_needs_wss">外网连接必须使用加密 wss://</string>
+    <string name="address_invalid">连接地址格式错误</string>
+    <string name="affection_stage_named">好感度提升：%1$s</string>
+    <string name="affection_stage">好感度提升至第 %1$d 阶段</string>
+    <string name="affection_change">好感度 %1$s</string>
+    <!-- The button to talk -->
+    <string name="start_pairing">开始配对</string>
+    <string name="reconnect">重新连接</string>
+    <string name="offline">未连接</string>
+    <!-- Settings -->
+    <string name="volume">音量</string>
+    <string name="muted">已静音</string>
+    <string name="mute_or_unmute">静音或取消静音</string>
+    <string name="adjust_volume">调整音量</string>
+    <string name="language">语言</string>
+    <string name="how_to_talk">说话方式</string>
+    <string name="talk_tap">点一下</string>
+    <string name="talk_hold">按住</string>
+    <string name="clear_conversation">清空对话</string>
+    <string name="clear_conversation_again">再按一次即可清空</string>
+    <string name="switch_character">切换角色</string>
+    <string name="measure_heart_rate">重新测量心率</string>
+    <string name="no_sensor_permission">允许</string>
+    <string name="connection">连接</string>
+    <string name="connected">已连接</string>
+    <string name="remote">外网</string>
+    <string name="local">内网</string>
+    <string name="remote_only">仅外网</string>
+    <string name="local_and_remote">内网／外网</string>
+    <string name="no_address">尚未设置地址</string>
+    <string name="route_and_pairing">%1$s · %2$s</string>
+    <string name="paired">已配对</string>
+    <string name="not_paired">尚未配对</string>
+    <string name="pair_again">重新配对</string>
+    <string name="test_conversation">测试对话</string>
+    <string name="test_question">今天出门需要带伞吗？</string>
+    <string name="local_address">内网地址</string>
+    <string name="public_address">外网地址</string>
+    <string name="save_and_reconnect">保存并重新连接</string>
+    <!-- Pairing -->
+    <string name="connect_watch">连接手表</string>
+    <string name="pairing_how">请在控制台点击\n“连接手表”并输入地址</string>
+    <string name="get_code">获取配对码</string>
+    <string name="get_code_again">重新获取</string>
+    <string name="connecting">正在连接…</string>
+    <string name="enter_code_in_console">请在控制台输入配对码</string>
+    <string name="pairing_time_left">剩余 %1$d:%2$02d</string>
+    <string name="pairing_expired">配对已超时</string>
+    <string name="enter_valid_address">请输入正确的 IP 或网址</string>
+    <string name="cannot_reach_address">无法连接，请确认地址与手表的网络</string>
+    <string name="pairing_needs_https">非局域网地址必须使用 HTTPS</string>
+    <string name="pairing_not_started">请先在控制台点击“连接手表”</string>
+    <string name="pairing_too_many">等待配对的手表过多，请稍后再试</string>
+    <string name="pairing_wrong_or_old">此地址不是星语，或版本过旧</string>
+    <string name="pairing_not_xingyu">此地址不是星语 Gateway</string>
+    <string name="pairing_no_code">无法获取配对码（HTTP %1$d）</string>
+    <string name="pairing_bad_answer">Gateway 返回格式错误</string>
+</resources>

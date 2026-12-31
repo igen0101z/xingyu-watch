@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Every language that has no folder of its own sees these. The same entries as in values-zh-rTW, which a test checks. -->
+<resources>
+    <!-- Messages at the bottom of the main screen -->
+    <string name="app_name">XingYu</string>
+    <string name="avatar_synced">Avatar synced: %1$s</string>
+    <string name="connection_updated">Connection settings updated</string>
+    <string name="paired_and_connected">Paired and connected</string>
+    <string name="reconnecting">Reconnecting…</string>
+    <string name="connecting_remote">Connecting to the public address…</string>
+    <string name="tap_time_to_set_up">Not connected. Tap the time for settings</string>
+    <string name="allow_microphone">Allow the microphone</string>
+    <string name="microphone_failed">Can’t use the microphone</string>
+    <string name="gateway_not_connected">Not connected to the Gateway</string>
+    <string name="switched_to">Switched to %1$s</string>
+    <string name="no_character">No characters yet</string>
+    <string name="spoken_zh">Chinese</string>
+    <string name="spoken_ja">Japanese</string>
+    <string name="spoken_en">English</string>
+    <string name="clearing_conversation">Clearing the conversation…</string>
+    <string name="recording_not_sent">Connection lost. The recording wasn’t sent</string>
+    <string name="recording_dropped">The conversation was ended. The recording wasn’t sent</string>
+    <string name="switched_to_not_sent">Switched to %1$s. The recording wasn’t sent</string>
+    <string name="dizzy">Whoa… stop shaking me, everything is spinning…</string>
+    <string name="dizzy_cat">Whoaaa, everything is spinning, meow! @_@</string>
+    <string name="synced_address_and_key">Public address and key synced</string>
+    <string name="synced_key">Access key synced</string>
+    <string name="synced_address">Public address synced</string>
+    <string name="key_rejected">The key was rejected. Pair the watch again</string>
+    <string name="replaced_by_another">Another watch is connected</string>
+    <string name="not_connected_yet">Not connected yet</string>
+    <string name="address_needs_wss">The public address must start with wss://</string>
+    <string name="address_invalid">The address is invalid</string>
+    <string name="affection_stage_named">Affection up: %1$s</string>
+    <string name="affection_stage">Affection reached stage %1$d</string>
+    <string name="affection_change">Affection %1$s</string>
+    <!-- The button to talk -->
+    <string name="start_pairing">Pair</string>
+    <string name="reconnect">Reconnect</string>
+    <string name="offline">Offline</string>
+    <!-- Settings -->
+    <string name="volume">Volume</string>
+    <string name="muted">Muted</string>
+    <string name="mute_or_unmute">Mute or unmute</string>
+    <string name="adjust_volume">Adjust volume</string>
+    <string name="language">Language</string>
+    <string name="how_to_talk">To talk</string>
+    <string name="talk_tap">Tap</string>
+    <string name="talk_hold">Hold</string>
+    <string name="clear_conversation">Clear conversation</string>
+    <string name="clear_conversation_again">Tap again to clear it</string>
+    <string name="switch_character">Characters</string>
+    <string name="measure_heart_rate">Measure heart rate again</string>
+    <string name="no_sensor_permission">Allow</string>
+    <string name="connection">Connection</string>
+    <string name="connected">Connected</string>
+    <string name="remote">Remote</string>
+    <string name="local">Local</string>
+    <string name="remote_only">Remote only</string>
+    <string name="local_and_remote">Local/remote</string>
+    <string name="no_address">No address</string>
+    <string name="route_and_pairing">%1$s · %2$s</string>
+    <string name="paired">Paired</string>
+    <string name="not_paired">Not paired</string>
+    <string name="pair_again">Pair again</string>
+    <string name="test_conversation">Test chat</string>
+    <string name="test_question">Do I need an umbrella today?</string>
+    <string name="local_address">Local address</string>
+    <string name="public_address">Public address</string>
+    <string name="save_and_reconnect">Save and reconnect</string>
+    <!-- Pairing -->
+    <string name="connect_watch">Connect watch</string>
+    <string name="pairing_how">Choose “Connect watch” in the\nconsole and enter its address</string>
+    <string name="get_code">Get code</string>
+    <string name="get_code_again">Get a new code</string>
+    <string name="connecting">Connecting…</string>
+    <string name="enter_code_in_console">Enter this code in the console</string>
+    <string name="pairing_time_left">%1$d:%2$02d left</string>
+    <string name="pairing_expired">Pairing timed out</string>
+    <string name="enter_valid_address">Enter a valid IP or address</string>
+    <string name="cannot_reach_address">Can’t connect. Check the address and the watch’s network</string>
+    <string name="pairing_needs_https">Addresses outside the local network need HTTPS</string>
+    <string name="pairing_not_started">Choose “Connect watch” in the console first</string>
+    <string name="pairing_too_many">Too many watches are waiting. Try again later</string>
+    <string name="pairing_wrong_or_old">This isn’t XingYu, or its version is too old</string>
+    <string name="pairing_not_xingyu">This isn’t a XingYu Gateway</string>
+    <string name="pairing_no_code">Couldn’t get a code (HTTP %1$d)</string>
+    <string name="pairing_bad_answer">The Gateway sent an unexpected answer</string>
+</resources>

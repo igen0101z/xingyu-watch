@@ -1,0 +1,9 @@
+.venv/
+.python/
+.uv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+# Nothing of the user goes into an image, and no drawings: they are downloaded (app/drawings.py)
+data/

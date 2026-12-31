@@ -1,0 +1,31 @@
+Muse Gadget SDK (vendored pure-Python protocol subset)
+======================================================
+
+This directory (`gateway/app/muse_sdk/`) contains a minimal pure-Python subset
+of the Muse Gadget SDK (`linux/src/musegadget/`) from:
+
+  https://github.com/facebookincubator/muse-gadget-sdk
+
+Vendored from facebookincubator/muse-gadget-sdk@5e01115 (2026-12-14)
+
+Copyright (c) Meta Platforms, Inc. and affiliates.
+Licensed under the Apache License, Version 2.0:
+  http://www.apache.org/licenses/LICENSE-2.0
+The full text is in the file LICENSE beside this one.
+
+Included files (protocol/transport only — no BLE, no BlueZ, no local command
+executor `executor.py`, and no `fileops.py`):
+  - __init__.py
+  - device_guide.py  (modified: built-in minimal guide fallback)
+  - link_client.py   (modified: relative imports)
+  - muse_api.py      (modified: relative imports)
+  - muse_turn.py
+  - server_hosts.py  (modified: read MUSEGADGET_CUSTOM_SERVER_HOSTS directly)
+  - streaming.py
+  - tls.py           (modified: fail-closed certifi CA fallback for Windows/Linux)
+  - noise/__init__.py
+  - noise/_proto.py
+  - noise/envelope.py
+  - noise/framing.py
+  - noise/noise_xx.py
+  - noise/transport.py

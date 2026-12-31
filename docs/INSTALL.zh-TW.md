@@ -1,0 +1,150 @@
+# 安裝說明
+
+[English](INSTALL.md) · [回到 README](../README.zh-TW.md)
+
+- [Docker](#docker)
+- [不使用 Docker](#不使用-docker)
+- [角色和模型](#角色和模型)
+- [語音](#語音)
+- [手錶](#手錶)
+- [存取金鑰和安全性](#存取金鑰和安全性)
+- [更新](#更新)
+- [Meta Muse（Beta）](#meta-musebeta)
+
+## Docker
+
+```bash
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch
+docker compose up -d
+docker compose logs watchbot-gateway
+```
+
+第一次啟動時，紀錄裡會有一組存取金鑰。開啟 `http://<主機 IP>:18765`，用這組金鑰登入，接著可以設定好記的密碼。
+
+## 不使用 Docker
+
+### Debian、Ubuntu
+
+以 root 執行，會安裝成開機自動啟動的服務，並顯示存取金鑰。系統的 Python 比 3.11 舊時（例如 Ubuntu 22.04），會另外下載一份，只放在這個資料夾裡。
+
+```bash
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch/gateway
+bash deploy/install-lxc.sh
+```
+
+### Windows
+
+需要 Python 3.11 以上，安裝時請勾選「Add python.exe to PATH」。已經裝了較舊的版本時，會另外下載一份，只放在這個資料夾裡。
+
+```powershell
+git clone https://github.com/igen0101z/xingyu-watch.git
+cd xingyu-watch\gateway
+powershell -ExecutionPolicy Bypass -File .\run.ps1
+```
+
+在同一台電腦開啟 `http://localhost:18765`。要讓手錶和其他裝置連線，請到「設定 → 手錶與外網」產生存取金鑰。
+
+## 角色和模型
+
+第一次開啟時，會先詢問是否下載立繪（採用另外的授權，略過也能使用），接著選擇角色。
+
+接著到「設定 → 對話模型」輸入 API Key 或本機模型的位址，從清單選擇模型，再點選「測試連線」。
+
+> 使用 Docker，而模型（例如 Ollama）在同一台主機上時，請把位址的 `127.0.0.1` 改成 `host.docker.internal`。Linux 還要讓模型服務接受其他裝置的連線，例如 Ollama 要設定 `OLLAMA_HOST=0.0.0.0`。
+
+## 語音
+
+未設定時仍可使用文字聊天。Gemini Live 不需要另外的語音服務。
+
+| 服務 | 適合 | 聲音複製 |
+|---|---|---|
+| `voice-cpu` | 沒有 Mac 也沒有顯示卡 | 不支援，使用內建的聲音 |
+| oMLX | Apple 晶片的 Mac | 支援 |
+| vLLM-Omni、SGLang-Omni | NVIDIA 顯示卡（尚未在實機測試） | 支援 |
+| OpenAI 相容的雲端服務 | 不想自己架設 | 不支援 |
+
+**加裝 `voice-cpu`**：在 `xingyu-watch` 資料夾執行。第一次會下載約 572 MB 的模型和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
+
+```bash
+docker compose --profile voice-cpu up -d
+```
+
+再到「設定 → 語音」選擇「Gateway 主機（CPU）」，點選「設為主要語音」並儲存。不使用 Docker 時，請見 [`voice-cpu`](../voice-cpu/README.zh-TW.md)。
+
+> 瀏覽器只允許在 HTTPS 或 `localhost` 使用麥克風。要從其他裝置用語音聊天，請先設定 HTTPS，或使用手錶。
+
+## 手錶
+
+需要**圓形**的 Wear OS 手錶，最低 Wear OS 3（API 30）。目前只在 Galaxy Watch 8（Wear OS 6）上試過。
+
+目前沒有提供安裝檔，需要自己編譯。請先安裝 [Android Studio](https://developer.android.com/studio)（JDK 17 以上、Android SDK 36）。
+
+1. 在手錶的「設定 → 關於手錶 → 軟體資訊」連點「軟體版本」7 次，再到「開發人員選項」開啟「ADB 偵錯」和「無線偵錯」。
+2. 在 `xingyu-watch` 資料夾編譯並安裝。
+
+   Windows：
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <手錶 IP:配對埠號> -PairCode <配對碼> -WatchAddress <手錶 IP:連線埠號>
+   ```
+
+   macOS、Linux（請先設定 `JAVA_HOME` 和 `ANDROID_HOME`；`adb` 在 Android SDK 的 `platform-tools` 資料夾）：
+
+   ```bash
+   cd wear-app
+   ./gradlew assembleDebug
+   adb pair <手錶 IP:配對埠號>
+   adb connect <手錶 IP:連線埠號>
+   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   ```
+
+3. 在控制台的「設定 → 手錶與外網」點選「連接手錶」。
+4. 在手錶開啟「星語」，點選「開始配對」並輸入控制台顯示的位址，再把手錶上的 6 位數輸入到控制台。
+
+### 手錶上的操作
+
+| 動作 | 作用 |
+|---|---|
+| 點一下或按住下方的圓形按鈕 | 說話；播放時點一下會停止 |
+| 長按 10 點鐘的日期 | 切換角色 |
+| 長按 2 點鐘的電量 | 切換語言 |
+| 點一下 12 點鐘的時間 | 設定 |
+| 點一下或長按角色 | 摸頭 |
+
+## 存取金鑰和安全性
+
+- 尚未設定存取金鑰時，只接受同一台主機的連線。主機沒有瀏覽器時，先在自己的電腦執行 `ssh -L 18765:127.0.0.1:18765 <主機>`，再開啟 `http://localhost:18765`。
+- **使用反向代理前，請先設定存取金鑰。** 代理和 Gateway 在同一台主機時，沒有金鑰的話，從外面連進來的人可能會被當成主機本身，不用登入就能使用。Windows 安裝後預設沒有金鑰。
+- 想自己決定金鑰時，在 `.env` 設定 `WATCHBOT_ACCESS_TOKEN`（Docker 放在根目錄，其他方式放在 `gateway/`）。
+- 在控制台更換金鑰後，`.env` 裡原本的金鑰就會失效，重新啟動後也一樣。
+- **忘記密碼**：改用存取金鑰登入，再到「設定 → 手錶與外網」設定新的密碼。
+- **忘記金鑰**：查看 `gateway/data/runtime_config.json` 的 `watchbot_access_token`；沒有這個檔案或這一項，或是那組金鑰無法登入時，查看 `.env`（Docker 在根目錄，其他方式在 `gateway/`）。也可以在 `.env` 設定一組新的 `WATCHBOT_ACCESS_TOKEN`，再重新啟動 Gateway（Docker 執行 `docker compose up -d`）。
+- 從外面連線時，請使用 HTTPS 的反向代理或 VPN，不要直接開放埠號。手錶要填最終的網址，因為它不會跟著轉址。
+- 在區域網路內用 `http://`、`ws://` 連線時沒有加密，同一個網路的人可能看得到對話和存取金鑰。無法信任所在的網路時，請改用 HTTPS 或 VPN。
+- 本機的 MCP 伺服器會在主機上執行指令，所以預設不能從網頁新增或修改。需要時在 `.env` 設定 `WATCHBOT_ALLOW_WEB_STDIO_MCP=1`，完成後改回 `0`。每次變更後都要重新啟動 Gateway（Docker 執行 `docker compose up -d`）。
+- 回報漏洞的方式見 [SECURITY.md](../SECURITY.md#安全性)。
+
+## 更新
+
+對話、記憶和設定都在 `gateway/data/`，自己設定的金鑰在 `.env`。更新前請先停止 Gateway，再備份這兩個。
+
+| 安裝方式 | 在 `xingyu-watch` 資料夾執行 |
+|---|---|
+| Docker | `git pull`，再執行 `docker compose up -d --build`（有加裝 `voice-cpu` 時，在 `up` 前面加上 `--profile voice-cpu`） |
+| Debian、Ubuntu | `git pull`，再執行 `bash gateway/deploy/install-lxc.sh` |
+| Windows | 關閉 Gateway，執行 `git pull`，再執行 `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
+| 手錶 | `git pull` 之後，照[手錶](#手錶)的第 2 步重新編譯並安裝。已經配對過，不用再配對 |
+
+## Meta Muse（Beta）
+
+可以在手錶上和自己 Muse App 裡的分身對話，人設、記憶和工具由 Muse App 管理。
+
+需要一台有藍牙的 Linux 裝置（例如樹莓派）和自己的 [SDK Token](https://gadgets.muse.ai/settings/sdk-tokens)。把 `scripts/muse-pair-linux.sh` 複製到這台裝置，執行 `bash muse-pair-linux.sh` 配對一次，再把產生的 `muse_pairing_bundle.json` 匯入控制台。
+
+> 請不要使用已經裝了 Muse Gadget 的裝置：腳本會重新配對、停用原本的服務，並清除原本的配對資料。
+
+- 依照 Meta 的[使用條款](https://gadgets.muse.ai/sdk-terms)，SDK Token 僅限自己的帳號和非商業用途。請不要分享 Token 或配對產生的檔案。
+- 這並非正式受支援的產品，隨時可能變動或停止提供。本專案與 Meta 無關，也未經 Meta 認可。
+- 在控制台清除配對後，請同時到手機的 Muse App → Settings → Devices 移除裝置。

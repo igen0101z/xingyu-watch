@@ -1,0 +1,48 @@
+THIRD-PARTY MODELS AND SOFTWARE NOTICES (voice-cpu)
+=====================================================
+
+WatchBot `voice-cpu` does NOT bundle any model weights in this repository.
+Models are downloaded on demand from their official upstream releases only when
+explicitly selected by the user.
+
+1. Kokoro-82M & Kokoro-82M-v1.1-zh (Text-to-Speech Models)
+   - Upstream: https://huggingface.co/hexgrad/Kokoro-82M
+               https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh
+   - ONNX export: https://github.com/thewh1teagle/kokoro-onnx
+   - License: Apache License 2.0 (models and misaki); MIT License (kokoro-onnx)
+
+2. SenseVoice (Automatic Speech Recognition Model)
+   - Upstream: https://github.com/FunAudioLLM/SenseVoice
+   - ONNX package: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+   - Model: SenseVoiceSmall by FunAudioLLM / FunASR, Alibaba Group
+     https://huggingface.co/FunAudioLLM/SenseVoiceSmall
+     (converted to ONNX and quantized to INT8 by the sherpa-onnx project)
+   - License: FunASR Model License v1.1 and SenseVoiceSmall clarification
+     https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md
+   - Notice: FunASR Model License is NOT an OSI-approved open-source license.
+     It permits commercial use. Whoever uses or shares the model weights must
+     credit the source and authors and retain the SenseVoiceSmall name.
+
+3. sherpa-onnx (Runtime for SenseVoice)
+   - Upstream: https://github.com/k2-fsa/sherpa-onnx
+   - License: Apache License 2.0
+
+4. misaki / fugashi / unidic-lite / ONNX Runtime / OpenCC
+   - misaki, opencc-python-reimplemented: Apache-2.0
+   - fugashi: MIT and BSD 3-Clause License
+   - unidic-lite: MIT License; the UniDic dictionary in it: BSD 3-Clause License
+   - ONNX Runtime: MIT License
+
+5. soundfile and libsndfile (reading and writing audio)
+   - Upstream: https://github.com/bastibe/python-soundfile
+               https://github.com/libsndfile/libsndfile
+   - License: BSD 3-Clause License (soundfile); LGPL-2.1-or-later (libsndfile)
+   - Installed from PyPI and by the Dockerfile; not part of this repository.
+
+6. eSpeak NG and phonemizer (pronunciation of English words)
+   - Upstream: https://github.com/espeak-ng/espeak-ng
+               https://github.com/bootphon/phonemizer
+   - License: GNU General Public License v3.0
+   - Installed from PyPI by kokoro-onnx; not part of this repository.
+   - An image or a package that has them inside must be shared under the terms
+     of GPL-3.0, with the source code they were built from.
