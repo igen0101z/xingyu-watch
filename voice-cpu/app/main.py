@@ -51,7 +51,7 @@ def create_app(
     cfg = settings or VoiceCpuSettings.from_env()
     eng: VoiceEngineBackend = backend or OnnxVoiceBackend(cfg)
 
-    app = FastAPI(title="WatchBot CPU Voice Service", version=__version__)
+    app = FastAPI(title="XingYu CPU Voice Service", version=__version__)
     app.state.settings = cfg
     app.state.backend = eng
 

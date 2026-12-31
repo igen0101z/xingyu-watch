@@ -11,7 +11,7 @@ import { SideList } from "../components/SideList.js";
 import { UsedBy } from "../components/UsedBy.js";
 import { forget, forgetGone, forgetKeys, hasDraft, keepKeysHome, settled, typedOf, useDraft } from "../draft.js";
 import { L } from "../lang/index.js";
-import { CLOUD, fieldsOf, isThisMachine, LOCAL, noModelOf, originOf, searchesItself, serviceOf, startOf, takesKey } from "../services.js";
+import { CLOUD, fieldsOf, placeOf, LOCAL, noModelOf, originOf, searchesItself, serviceOf, startOf, takesKey } from "../services.js";
 import { modelById, store } from "../store.js";
 import { loadUsage, usage } from "../usage.js";
 import { ModelNew } from "./modelNew.js";
@@ -28,7 +28,7 @@ const key = (id) => `model:${id}`;
 forgetGone(() => store.models.map((x) => x.id), key);
 forgetKeys(() => Object.fromEntries(store.models.map((x) => {
   const service = serviceOf(x), voice = [x.voice_pipeline, originOf(x.voice_base_url), originOf(x.voice_tts_base_url)].join();
-  return [x.id, { llm_api_key: `${service} ${originOf(x.llm_base_url)}`, billing_api_key: service, ...Object.fromEntries(VOICE_KEYS.map((k) => [k, voice])) }];
+  return [x.id, { llm_api_key: `${service} ${originOf(x.llm_base_url, service)}`, billing_api_key: service, ...Object.fromEntries(VOICE_KEYS.map((k) => [k, voice])) }];
 })), key);
 
 export const ModelsPart = {
@@ -63,7 +63,7 @@ export const ModelsPart = {
       Object.assign(form, { service: id, llm_base_url: start.llm_base_url, llm_model: start.llm_model, search: LOCAL.includes(id) ? "searxng" : now === "native" && !searchesItself(id) ? "off" : now });
     }
     // A stored key stays with the computer it belongs to
-    const homeOf = (url) => originOf(url || (has.value.claude ? startOf("anthropic").llm_base_url : ""));
+    const homeOf = (url) => has.value.claude ? originOf(url || startOf("anthropic").llm_base_url, "anthropic") : originOf(url);
     const keyGone = computed(() => moving.value || (has.value.url && homeOf(form.llm_base_url) !== homeOf(m.value.llm_base_url)));
     const { look, left } = keepKeysHome(() => `${m.value?.id} ${service.value}`, form, () => ({ llm_api_key: m.value && has.value.url ? homeOf(form.llm_base_url) : service.value }));
     const keySays = computed(() => {
@@ -191,7 +191,7 @@ export const ModelsPart = {
     const groups = [[W.local, LOCAL], [W.cloud, CLOUD]];
     return {
       L, W, m, form, searx: searx.form, unsaved, service, moving, has, chooseService, keyGone, keySays, save, pick, drop, clearKey, saveSearx, saveAll, discardAll, saving,
-      unset, testing, result, test, usersOf, rows, isThisMachine, removeWhy, picking, openPick, adding, created, copyId, remove, groups, hasDraft, key, look,
+      unset, testing, result, test, usersOf, rows, placeOf, removeWhy, picking, openPick, adding, created, copyId, remove, groups, hasDraft, key, look,
     };
   },
   template: /* html */ `
@@ -220,7 +220,7 @@ export const ModelsPart = {
                 <p v-if="unset" class="sub warn">{{ W.modelUnset }}</p>
                 <p v-if="moving" class="sub warn">{{ W.moving }}</p>
                 <p v-if="has.muse" class="sub">{{ W.muse.note }}</p>
-                <p v-else-if="has.local && service !== 'omlx'" class="sub">{{ W.lan(service, isThisMachine(form.llm_base_url)) }}</p>
+                <p v-else-if="has.local && service !== 'omlx'" class="sub">{{ W.lan(service, placeOf(form.llm_base_url)) }}</p>
                 <p v-else-if="service === 'zhipu'" class="sub">{{ W.zhipu }}</p>
               </section>
               <model-answer v-if="!has.muse" :model="m" :form="form" :has="has" :service="service" :moving="moving" :searx="searx" :save-searx="saveSearx" :save="save" :pick="pick" />

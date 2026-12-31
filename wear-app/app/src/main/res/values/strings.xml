@@ -31,7 +31,7 @@
     <string name="not_connected_yet">Not connected yet</string>
     <string name="address_needs_wss">The public address must start with wss://</string>
     <string name="address_invalid">The address is invalid</string>
-    <string name="affection_stage_named">Affection up: %1$s</string>
+    <string name="affection_up">Affection up</string>
     <string name="affection_stage">Affection reached stage %1$d</string>
     <string name="affection_change">Affection %1$s</string>
     <!-- The button to talk -->

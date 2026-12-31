@@ -31,7 +31,7 @@
     <string name="not_connected_yet">尚未连接</string>
     <string name="address_needs_wss">外网连接必须使用加密 wss://</string>
     <string name="address_invalid">连接地址格式错误</string>
-    <string name="affection_stage_named">好感度提升：%1$s</string>
+    <string name="affection_up">好感度提升</string>
     <string name="affection_stage">好感度提升至第 %1$d 阶段</string>
     <string name="affection_change">好感度 %1$s</string>
     <!-- The button to talk -->

@@ -3,7 +3,7 @@ import { ICONS } from "./console/components/icons.js";
 import { L } from "./console/lang/index.js";
 import { hueOf, setAccent, setTheme } from "./console/look.js"; // dark or light, and the colour of the active character
 import { ROLE_DEFAULTS, createPortrait, ensureAnchors } from "./portrait.js";
-import { createRigList } from "./rig-list.js";
+import { createRigList, nameSeeThrough } from "./rig-list.js";
 import { drawWatch } from "./watch-preview.js";
 
 const T = L.rig;
@@ -17,6 +17,7 @@ const T = L.rig;
   document.querySelectorAll("[data-t]").forEach((el) => { el.textContent = T[el.dataset.t]; });
   document.querySelectorAll("[data-label]").forEach((el) => { el.ariaLabel = T[el.dataset.label]; });
   document.querySelectorAll("[data-tip]").forEach((el) => { el.title = T[el.dataset.tip]; });
+  nameSeeThrough(document.getElementById("againWhy"), T.againWhy);
   document.title = `${T.title}${L.sep}${L.app}`;
 
   const glCanvas = document.getElementById("rigCanvas");
@@ -42,6 +43,8 @@ const T = L.rig;
     staysNote: document.getElementById("staysNote"),
     reimport: document.getElementById("reimport"),
     emptyOverlay: document.getElementById("emptyOverlay"),
+    emptyWhy: document.getElementById("emptyWhy"),
+    btnGetDrawings: document.getElementById("btnGetDrawings"),
     toastBanner: document.getElementById("toastBanner"),
     layerCount: document.getElementById("layerCount"),
     layerList: document.getElementById("layerList"),
@@ -91,7 +94,8 @@ const T = L.rig;
   async function refreshDrawings() {
     if (!(await drawings.refresh())) return;
     setAccent(drawings.active()?.theme_color);
-    if (currentAvatarId && !drawings.has(currentAvatarId)) loadRig(drawings.first()); // removed in another window
+    // Removed in another window, or the first ones have just come
+    if (!drawings.has(currentAvatarId) && (currentAvatarId || drawings.first())) loadRig(drawings.has(drawings.active()?.avatar_id) ? drawings.active().avatar_id : drawings.first());
   }
 
   // ---------------- Load & Save Rig ----------------
@@ -441,11 +445,23 @@ const T = L.rig;
   els.chkOverlayShy.addEventListener("change", () => { if (rig) rig.physics.overlay_shy_eyes = els.chkOverlayShy.checked; });
   els.chkOverlayMouth.addEventListener("change", () => { if (rig) rig.physics.overlay_mouth = els.chkOverlayMouth.checked; });
 
+  // The drawings that come with the program. Only the console around this page can ask about their licence and download them
+  function offerDrawings({ state, percent } = {}) {
+    const W = L.drawings;
+    els.emptyWhy.textContent = state === "loading" ? W.loading(percent) : state === "failed" ? W.failed : state === "missing" ? T.noneGet : T.noneWhy;
+    els.btnGetDrawings.textContent = state === "failed" ? W.retry : W.get;
+    els.btnGetDrawings.hidden = state !== "missing" && state !== "failed";
+  }
+  offerDrawings();
+  els.btnGetDrawings.addEventListener("click", () => parent.postMessage({ type: "get_drawings" }, location.origin));
+
   addEventListener("message", (ev) => { // from the console around this page
     if (ev.origin !== location.origin) return;
+    if (ev.data?.type === "drawings") offerDrawings(ev.data);
     if (ev.data?.type === "refresh_profiles") refreshDrawings();
     if (ev.data?.type === "show_drawing" && ev.data.id !== currentAvatarId && drawings.has(ev.data.id)) change(ev.data.id);
   });
+  parent.postMessage({ type: "studio_ready" }, location.origin); // it listens only now, which is after the page has loaded
 
   drawings.refresh().finally(() => {
     const wanted = [new URLSearchParams(location.search).get("id"), drawings.active()?.avatar_id].find((id) => drawings.has(id));

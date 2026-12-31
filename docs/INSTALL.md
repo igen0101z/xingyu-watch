@@ -36,7 +36,7 @@ bash deploy/install-lxc.sh
 
 ### Windows
 
-Requires Python 3.11 or later. Select **Add python.exe to PATH** when you install it. If you already have an older version, a newer one is downloaded into this folder only.
+Requires [Git](https://git-scm.com/downloads/win). If the computer doesn’t have Python 3.11 or later, it is downloaded automatically into this folder only.
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -46,13 +46,17 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 
 Open `http://localhost:18765` on the same computer. To connect a watch or other devices, generate an access key in **Settings → Watch & network**.
 
+- On the first start, Windows Firewall asks whether to allow Python. To connect a watch or other devices, choose **Allow**.
+- Keep the window open. Closing it stops the Gateway.
+- Speech without a graphics card (`voice-cpu`) has no installer for Windows yet. To use it, choose Docker instead.
+
 ## Character and model
 
 The first time you open the console, it asks whether to download the avatars. They have their own license, and you can skip them. Then you choose a character.
 
 Then go to **Settings → Chat models**, enter an API key or the address of your local model, choose a model from the list, and select **Test connection**.
 
-> With Docker and a model on the same host (such as Ollama), use `host.docker.internal` instead of `127.0.0.1` in the address. On Linux, the model service also has to accept connections from other devices. For Ollama, set `OLLAMA_HOST=0.0.0.0`.
+> With Docker and a model on the same host (such as Ollama), the address has to be `host.docker.internal`, not `127.0.0.1`. New models get it automatically. On Linux, the model service also has to accept connections from other devices. For Ollama, set `OLLAMA_HOST=0.0.0.0`.
 
 ## Speech
 
@@ -62,8 +66,11 @@ You can chat by text without it. Gemini Live does not need a separate speech ser
 |---|---|---|
 | `voice-cpu` | No Mac and no graphics card | No, built-in voices only |
 | oMLX | Macs with Apple silicon | Yes |
-| vLLM-Omni, SGLang-Omni | NVIDIA graphics cards (not yet tested on real hardware) | Yes |
+| vLLM-Omni | NVIDIA graphics cards (only the built-in voices have been tested) | Yes |
+| SGLang-Omni | NVIDIA graphics cards (not yet tested on real hardware) | Yes |
 | OpenAI-compatible cloud services | Not hosting it yourself | No |
+
+A vLLM-Omni or SGLang-Omni server runs one model. Enter only the one it runs. Characters whose voice needs another model use that one instead.
 
 **Adding `voice-cpu`**: run this in the `xingyu-watch` folder. The first time, it downloads about 572 MB of models and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
 

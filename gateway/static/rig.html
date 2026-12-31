@@ -42,7 +42,7 @@
           <div class="card">
             <div id="dropZone" class="drop-zone">
               <i data-icon="download"></i>
-              <p data-t="againWhy"></p>
+              <p id="againWhy"></p>
               <input id="fileInput" type="file" accept=".psd,.png,image/png" multiple hidden />
               <button id="btnPickFiles" class="btn soft" type="button" data-t="choose"></button>
               <span class="sub" data-t="files"></span>
@@ -87,7 +87,8 @@
         <div id="emptyOverlay" class="empty-overlay">
           <div class="empty-card">
             <h2 data-t="none"></h2>
-            <p data-t="noneWhy"></p>
+            <p id="emptyWhy" role="status"></p>
+            <button id="btnGetDrawings" type="button" class="btn fill" hidden></button>
           </div>
         </div>
         <div id="toastBanner" class="toast hidden" role="status"></div>

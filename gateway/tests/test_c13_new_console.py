@@ -213,6 +213,15 @@ def test_face_picture_shows_only_what_is_normally_visible(tmp_path: Path) -> Non
     assert r > 200 and g < 60
 
 
+def test_a_face_drawn_without_its_forehead_is_not_larger_than_the_others(tmp_path: Path) -> None:
+    """哈基米: under her hair the face ends early. Measured by its height, the picture came closer than those of the others (C-74)."""
+    faces = []
+    for name, box in {"whole": [0.4, 0.3, 0.2, 0.23], "covered": [0.4, 0.38, 0.2, 0.15]}.items():  # the same chin
+        (tmp_path / name).mkdir()
+        faces.append(_rig(tmp_path / name, anchors={"face_box": box}).face_webp("someone"))
+    assert faces[0] == faces[1]
+
+
 def test_no_face_picture_is_not_an_error(tmp_path: Path) -> None:
     rigs = _rig(tmp_path, anchors={})
     assert rigs.face_webp("someone") is None and rigs.face_webp("nobody") is None and rigs.face_webp("../../etc") is None

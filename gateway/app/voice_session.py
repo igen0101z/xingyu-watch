@@ -14,6 +14,7 @@ from .auth import AuthResult
 from .config import RuntimeConfigUpdate
 from .context import NO_CHARACTER, AppContext, send_in_time
 from .engines.gemini_live_engine import GeminiLiveSession
+from .host import in_container
 from .lang import tr
 from .languages import SPOKEN
 from .profiles import CharacterProfileUpdate
@@ -96,6 +97,14 @@ class VoiceWebSocketSession:
         self.audio_buffer.clear()
         return was
 
+    async def _silence_here(self) -> None:
+        """For what is said to a shake. `on_clear_audio` tells all the consoles, and they can still be saying something else."""
+        if not self.is_watch:  # what one console says is heard at all of them
+            await self.callbacks.on_clear_audio()
+            return
+        self.ctx.playback_until.pop(self.ws, None)
+        await send_in_time(self.ws, {"type": "clear_audio"}, self.ctx.hub)
+
     async def _rest(self, *, clear_audio: bool = False) -> None:
         """Nothing goes on here any more. While somebody else is answered or heard, the others do not hear of it."""
         if self.turn_running():
@@ -122,6 +131,10 @@ class VoiceWebSocketSession:
                 return
             await self._stop_active_turn()
             await ctx.stop_turns(besides=self)
+            if question:
+                await ctx.stop_voices()
+            elif ctx.is_playing(self.ws):  # what she says to a shake ends only what is said at the same place
+                await self._silence_here()
             self.turn_profile_id = pid
             self.question = (question, self.turn_profile_id, ctx.active_engine().name) if question else None
             self.active_task = asyncio.create_task(turn)
@@ -181,6 +194,7 @@ class VoiceWebSocketSession:
                     "muse_status": ctx.muse_client.status_dict(),
                     "storage_warnings": ctx.collect_storage_warnings(),
                     "first_time": first_time(ctx),
+                    "in_container": in_container(),
                     "drawings": ctx.drawings.public(),
                     "voice_providers": list_voice_providers_public(),
                     "voice_service_status": ctx.voice_service.status_dict(),
@@ -412,8 +426,8 @@ class VoiceWebSocketSession:
                 ctx.memory_extractor.schedule(cur_prof.id)
                 ctx.context_summarizer.maybe_schedule(cur_prof.id, keep_turns=ctx_turns)
                 await ctx.count_talk(cur_prof, user_text)
-        except asyncio.CancelledError:
-            await callbacks.on_clear_audio()  # whoever stopped this turn sends the next status
+        except asyncio.CancelledError:  # whoever stopped this turn sends the next status
+            await (self._silence_here() if ephemeral else callbacks.on_clear_audio())
         except VoiceServiceNotConfiguredError as exc:
             logger.info("Audio turn skipped (%s): %s", engine.name, exc)
             await self._keep_question()
@@ -510,6 +524,7 @@ class VoiceWebSocketSession:
                 self.turn_profile_id = ctx.profile_mgr.active_id
                 self.recording = True
                 await callbacks.on_clear_audio()
+                await ctx.stop_voices()
                 await callbacks.on_status("listening")  # before anybody can end it, or the consoles would go on listening
             if ctx.active_engine_mode() == "gemini_live":
                 try:

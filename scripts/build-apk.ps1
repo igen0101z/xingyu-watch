@@ -61,9 +61,9 @@ if (-not $gradleBat) {
     throw "Gradle was not found. Install Android Studio, or run Gradle Sync there once."
 }
 
-Write-Host "[WatchBot] JAVA_HOME    = $env:JAVA_HOME" -ForegroundColor Cyan
-Write-Host "[WatchBot] ANDROID_HOME = $env:ANDROID_HOME" -ForegroundColor Cyan
-Write-Host "[WatchBot] Gradle       = $gradleBat" -ForegroundColor Cyan
+Write-Host "[XingYu] JAVA_HOME    = $env:JAVA_HOME" -ForegroundColor Cyan
+Write-Host "[XingYu] ANDROID_HOME = $env:ANDROID_HOME" -ForegroundColor Cyan
+Write-Host "[XingYu] Gradle       = $gradleBat" -ForegroundColor Cyan
 
 Push-Location $WearDir
 try {
@@ -87,7 +87,7 @@ $apk = if ($Release) {
 }
 if (Test-Path $apk) {
     Write-Host ""
-    Write-Host "[WatchBot] The APK is ready." -ForegroundColor Green
+    Write-Host "[XingYu] The APK is ready." -ForegroundColor Green
     Write-Host "  Path: $apk" -ForegroundColor Yellow
 } else {
     throw "The build finished, but the APK was not found: $apk"

@@ -36,7 +36,7 @@ bash deploy/install-lxc.sh
 
 ### Windows
 
-需要 Python 3.11 以上，安裝時請勾選「Add python.exe to PATH」。已經裝了較舊的版本時，會另外下載一份，只放在這個資料夾裡。
+需要 [Git](https://git-scm.com/downloads/win)。電腦上沒有 Python 3.11 以上時，會自動下載一份，只放在這個資料夾裡。
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -46,13 +46,17 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 
 在同一台電腦開啟 `http://localhost:18765`。要讓手錶和其他裝置連線，請到「設定 → 手錶與外網」產生存取金鑰。
 
+- 第一次啟動時，Windows 防火牆會詢問是否允許 Python 連線。要讓手錶或其他裝置連線，請選擇「允許」。
+- 使用時請保持視窗開啟，關閉後 Gateway 就會停止。
+- 不需要顯示卡的語音（`voice-cpu`）目前沒有 Windows 的安裝程式。要使用時，請改用 Docker。
+
 ## 角色和模型
 
 第一次開啟時，會先詢問是否下載立繪（採用另外的授權，略過也能使用），接著選擇角色。
 
 接著到「設定 → 對話模型」輸入 API Key 或本機模型的位址，從清單選擇模型，再點選「測試連線」。
 
-> 使用 Docker，而模型（例如 Ollama）在同一台主機上時，請把位址的 `127.0.0.1` 改成 `host.docker.internal`。Linux 還要讓模型服務接受其他裝置的連線，例如 Ollama 要設定 `OLLAMA_HOST=0.0.0.0`。
+> 使用 Docker，而模型（例如 Ollama）在同一台主機上時，位址要填 `host.docker.internal`，不是 `127.0.0.1`；新增模型時會自動填好。Linux 還要讓模型服務接受其他裝置的連線，例如 Ollama 要設定 `OLLAMA_HOST=0.0.0.0`。
 
 ## 語音
 
@@ -62,8 +66,11 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 |---|---|---|
 | `voice-cpu` | 沒有 Mac 也沒有顯示卡 | 不支援，使用內建的聲音 |
 | oMLX | Apple 晶片的 Mac | 支援 |
-| vLLM-Omni、SGLang-Omni | NVIDIA 顯示卡（尚未在實機測試） | 支援 |
+| vLLM-Omni | NVIDIA 顯示卡（目前只測過內建聲音） | 支援 |
+| SGLang-Omni | NVIDIA 顯示卡（尚未在實機測試） | 支援 |
 | OpenAI 相容的雲端服務 | 不想自己架設 | 不支援 |
+
+vLLM-Omni 和 SGLang-Omni 的每個伺服器只執行一個模型，填寫它執行的那一個即可。聲線需要其他模型的角色，會改用這個模型的聲音。
 
 **加裝 `voice-cpu`**：在 `xingyu-watch` 資料夾執行。第一次會下載約 572 MB 的模型和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
 

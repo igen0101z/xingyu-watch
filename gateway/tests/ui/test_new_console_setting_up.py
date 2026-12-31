@@ -43,6 +43,37 @@ def test_the_address_for_the_watch(make_server, open_page) -> None:
     expect(page.locator(".pair-host, .is-url")).to_have_count(0)
 
 
+def test_a_model_on_the_computer_that_runs_docker(make_server, open_page) -> None:
+    """127.0.0.1 is the container there, and the page said that it was the host (C-75)."""
+    for inside in (False, True):
+        page = open_page(make_server(**({"WATCHBOT_IN_CONTAINER": "1"} if inside else {})), "settings/model/qwen")
+        page.get_by_role("button", name="新增模型").click()
+        new = page.get_by_role("dialog", name="新增模型")
+        new.get_by_role("button", name="Ollama").click()
+        address = new.get_by_label("網址")
+        expect(address).to_have_value(f"http://{'host.docker.internal' if inside else '127.0.0.1'}:11434/v1")
+        expect(new).to_contain_text("host.docker.internal 代表執行 Docker 的主機。" if inside else "127.0.0.1 代表 Gateway 主機。")
+        address.fill("http://127.0.0.1:11434/v1")
+        expect(new).to_contain_text("請改為 host.docker.internal。" if inside else "127.0.0.1 代表 Gateway 主機。")
+        address.fill("http://192.168.1.20:11434/v1")
+        expect(new).to_contain_text("若無法連線，請確認該電腦已開機")
+        new.get_by_role("button", name="DeepSeek").click()
+        expect(address).to_have_value("https://api.deepseek.com/v1")
+
+
+def test_the_page_and_the_gateway_agree_on_who_gets_a_key(server, open_page) -> None:
+    """Or the page says that a key is kept, and it is gone after saving; or the other way round."""
+    from app.model_profiles import ModelProfileManager
+
+    page = open_page(server, "chat")
+    hosts = ["192.168.1.10:8000", "nas", "nas.local/v1", "nas.lan.", "localhost:11434", "host.docker.internal:11434", "team.internal", "team.internal.", "api.example.com", "[::1]:8000"]
+    for service in ("openai_compat", "anthropic"):
+        for url in [f"{scheme}{host}" for host in hosts for scheme in ("", "http://", "https://")]:
+            here = page.evaluate("([url, service]) => import('/static/console/services.js').then((m) => m.originOf(url, service))", [url, service]).replace("[", "").replace("]", "")
+            there = ModelProfileManager._llm_key_home(service, url)
+            assert there.startswith(here) and there[len(here):] in ("", ":80", ":443"), (service, url, here, there)
+
+
 def test_models_for_speech_can_be_chosen_at_openai_and_with_one_key(server, open_page) -> None:
     asked: list[dict] = []
 

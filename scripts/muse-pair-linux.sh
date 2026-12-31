@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# WatchBot <-> Meta Muse One-Time BLE Pairing Helper (Raspberry Pi / Linux with BlueZ)
+# XingYu <-> Meta Muse One-Time BLE Pairing Helper (Raspberry Pi / Linux with BlueZ)
 #
 # Recommended usage (avoids leaving your SDK token in shell history / ps):
 #   bash scripts/muse-pair-linux.sh
@@ -19,9 +19,9 @@
 #   2. Runs the pinned official facebookincubator/muse-gadget-sdk installer (--from pinned commit)
 #      to complete one-time BLE pairing.
 #   3. Stops & disables the Pi's background `musegadget` service so it does NOT compete
-#      with WatchBot Gateway for the same Muse session.
+#      with XingYu Gateway for the same Muse session.
 #   4. Bundles pairing.json + identity.json + sdk_token into ./muse_pairing_bundle.json
-#      with chmod 600 for one-click upload in WatchBot Web Console.
+#      with chmod 600 for one-click upload in XingYu Web Console.
 #   5. Deletes credentials in /var/lib/musegadget on this Pi (unless --keep-state) so
 #      no command-executing official gadget credentials remain behind.
 
@@ -108,9 +108,9 @@ if [[ "$EXPORT_ONLY" -eq 0 ]]; then
   fi
 fi
 
-# Always stop & disable Pi background daemon so WatchBot Gateway exclusively owns the session
+# Always stop & disable Pi background daemon so XingYu Gateway exclusively owns the session
 if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files | grep -q '^musegadget\.service'; then
-  echo "🛑 Turning off the musegadget service on this device, so only the WatchBot Gateway connects to Muse..."
+  echo "🛑 Turning off the musegadget service on this device, so only the XingYu Gateway connects to Muse..."
   sudo systemctl disable --now musegadget.service || true
 fi
 
@@ -171,7 +171,7 @@ fi
 
 echo ""
 echo "🎉 Next steps:"
-echo "   1. Copy ${OUTPUT_PATH} to the computer where the WatchBot web console is open"
+echo "   1. Copy ${OUTPUT_PATH} to the computer where the XingYu web console is open"
 echo "   2. Go to Settings → Chat models → Add model → Meta Muse (beta). After you create it, select \"Import credentials\" and choose the file"
 echo "   3. Once it is connected, delete ${OUTPUT_PATH} right away, both here and on the computer"
 if [[ "$UNINSTALL_GADGET" -eq 0 ]]; then

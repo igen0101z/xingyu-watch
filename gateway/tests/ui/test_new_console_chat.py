@@ -684,6 +684,20 @@ def test_clearing_the_conversation_also_ends_the_voice(server, ai, chat) -> None
     page.wait_for_function("!voice.here", timeout=1500)
 
 
+def test_the_next_sentence_ends_the_voice_of_the_last_answer(server, ai, chat) -> None:
+    ai.speech = tone(8)
+    page = chat()
+    say(page, "說長一點")
+    answered(page)
+    page.wait_for_function("voice.here")
+    ai.ready.clear()
+    say(page, "下一題")
+    page.wait_for_function("!voice.here", timeout=1500)
+    ai.ready.set()
+    page.wait_for_function("voice.here")
+    answered(page, 2)
+
+
 def test_enter_while_recording_sends_the_text_and_closes_the_microphone(server, ai, chat) -> None:
     page = chat()
     page.get_by_role("button", name="語音輸入", exact=True).click()
@@ -744,6 +758,29 @@ def test_long_names_and_many_characters_leave_every_button_in_reach(server, ai, 
     assert page.evaluate(reachable, ".st-crew button, .st-top button, .composer button") == []
     plate, title = page.locator(".st-name").bounding_box(), page.locator(".st-name p").bounding_box()
     assert plate["height"] < 64 and plate["x"] + plate["width"] <= SIZES[size][0] and title["x"] + title["width"] <= SIZES[size][0] + 1
+
+
+def test_the_name_on_the_stage_is_whole_beside_a_long_stage_of_affection(server, ai, chat) -> None:
+    """“Shimot…”: with seven characters, the English name of the stage kept its room and took that of the name (C-74)."""
+    for n in range(5):
+        server.api("/api/profiles", {"id": f"more{n}", "name": f"多的{n}", "model_profile_id": "qwen"})
+    bond = next(p for p in server.api("/api/profiles")["profiles"] if p["id"] == "qianwen")["bond"]
+    bond["tiers"]["5"]["title"] = "Moonlight on your wrist"
+    server.api("/api/profiles/qianwen", {"name": "Shimotsuki", "bond": bond})
+    server.api("/api/affection/qianwen", {"score": 90})
+    page = chat("laptop")
+    page.get_by_role("button", name="舞台模式").click()
+    whole = "(e) => e.scrollWidth <= e.clientWidth"
+    name, stage = page.locator(".st-name h2"), page.locator(".st-bond")
+    expect(name).to_have_text("Shimotsuki")
+    assert name.evaluate(whole) and stage.evaluate(whole)
+
+    bond["tiers"]["5"]["title"] = "A very long name that somebody m"  # as long as it can be
+    server.api("/api/profiles/qianwen", {"bond": bond})
+    expect(stage).to_have_text(bond["tiers"]["5"]["title"])
+    assert name.evaluate(whole) and page.locator(".st-score").evaluate(whole)
+    crew, plate = page.locator(".st-crew button").first.bounding_box(), page.locator(".st-name").bounding_box()
+    assert plate["x"] + plate["width"] <= crew["x"] + 1
 
 
 # ---------------- C-21: a smaller portrait, and affection in five pieces ----------------

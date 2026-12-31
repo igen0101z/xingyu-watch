@@ -224,6 +224,12 @@ def test_scripts_are_in_english() -> None:
     assert lines == []
 
 
+def test_scripts_say_the_name_that_is_published() -> None:
+    """C-80: the same window said "[WatchBot]" and "XingYu needs Python". Names of settings and services stay `watchbot`."""
+    more = ("gateway/.env.example", "gateway/static/manifest.json", "voice-cpu/README*.md", "voice-cpu/NOTICE", "wear-app/NOTICE")
+    assert [p.name for pattern in SCRIPTS + more for p in REPO.glob(pattern) if p.is_file() and "WatchBot" in p.read_text(encoding="utf-8")] == []
+
+
 def test_the_plan_of_the_downloads_is_in_english() -> None:
     """`voice-cpu/install.sh` prints it."""
     for components in ("all", ""):

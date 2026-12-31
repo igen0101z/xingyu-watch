@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -567,6 +568,7 @@ def test_e14_baseline_ws_text_voice_interrupt_shake_pet_switch_sequences(monkeyp
 
                 # 3) Interrupt mid-turn
                 turn_mode["slow"] = True
+                time.sleep(0.05)  # until the last answer was heard, or this question would end it (C-76)
                 watch_ws.send_json({"type": "text", "text": "慢慢講"})
                 w_think = _recv_until(watch_ws, lambda e: e.get("type") == "status" and e.get("state") == "thinking")
                 assert [_event_sig(e) for e in w_think] == ["status:thinking"]

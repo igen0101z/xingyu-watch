@@ -25,7 +25,7 @@ if (-not (Test-Path $Adb)) {
 $NewestSource = Get-ChildItem (Join-Path $RootDir "wear-app\app\src"), (Join-Path $RootDir "wear-app\app\build.gradle*") -Recurse -File |
     Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not (Test-Path $ApkPath) -or $NewestSource.LastWriteTime -gt (Get-Item $ApkPath).LastWriteTime) {
-    Write-Host "[WatchBot] The APK is missing or older than the source code. Running build-apk.ps1 first..." -ForegroundColor Yellow
+    Write-Host "[XingYu] The APK is missing or older than the source code. Running build-apk.ps1 first..." -ForegroundColor Yellow
     $buildParams = @{}
     if ($Release) { $buildParams["Release"] = $true }
     if ($AllowIntentOverrides) { $buildParams["AllowIntentOverrides"] = $true }
@@ -33,16 +33,16 @@ if (-not (Test-Path $ApkPath) -or $NewestSource.LastWriteTime -gt (Get-Item $Apk
 }
 
 if ($PairAddress -and $PairCode) {
-    Write-Host "[WatchBot] Pairing with the watch ($PairAddress)..." -ForegroundColor Cyan
+    Write-Host "[XingYu] Pairing with the watch ($PairAddress)..." -ForegroundColor Cyan
     & $Adb pair $PairAddress $PairCode
 }
 
 if ($WatchAddress) {
-    Write-Host "[WatchBot] Connecting to the watch ($WatchAddress)..." -ForegroundColor Cyan
+    Write-Host "[XingYu] Connecting to the watch ($WatchAddress)..." -ForegroundColor Cyan
     & $Adb connect $WatchAddress
 }
 
-Write-Host "[WatchBot] Connected ADB devices:" -ForegroundColor Cyan
+Write-Host "[XingYu] Connected ADB devices:" -ForegroundColor Cyan
 & $Adb devices
 
 if (-not $GatewayUrl) {
@@ -68,15 +68,15 @@ if ($WatchAddress) {
     $TargetArgs = @("-s", $WatchAddress)
 }
 
-Write-Host "[WatchBot] Installing the app on the watch..." -ForegroundColor Cyan
+Write-Host "[XingYu] Installing the app on the watch..." -ForegroundColor Cyan
 & $Adb @TargetArgs install -r $ApkPath
 if ($LASTEXITCODE -ne 0) {
     throw "ADB could not install the app. Turn on Wireless debugging on the watch and pass -PairAddress, -PairCode and -WatchAddress."
 }
 
-Write-Host "[WatchBot] Launching WatchBot..." -ForegroundColor Green
+Write-Host "[XingYu] Launching XingYu..." -ForegroundColor Green
 if ($AllowIntentOverrides -and $GatewayUrl) {
-    Write-Host "[WatchBot] Passing Gateway URL override ($GatewayUrl)..." -ForegroundColor Yellow
+    Write-Host "[XingYu] Passing Gateway URL override ($GatewayUrl)..." -ForegroundColor Yellow
     & $Adb @TargetArgs shell am start -n com.watchbot.wear/.MainActivity --es gateway_url $GatewayUrl
 } else {
     & $Adb @TargetArgs shell am start -n com.watchbot.wear/.MainActivity

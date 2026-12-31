@@ -45,12 +45,14 @@
 .st-crew .face { margin-left: -14px; border-radius: 0; background: none; }
 
 .st-box { margin-top: auto; padding: 0 clamp(12px, 2.4vw, 32px) 26px; }
-.st-name { display: flex; align-items: stretch; max-width: calc(66% - 60px); margin: 0 0 -2px 12px; } /* beside the others */
-.st-name h2 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 50px 9px 36px; background: var(--gold); color: var(--ink); font: 900 30px/1.4 var(--sans); }
-.st-name p { display: flex; flex: none; white-space: nowrap; align-items: center; gap: 13px; margin-left: -12px; padding: 0 34px; background: var(--plate); }
+.st-name { display: flex; align-items: stretch; max-width: calc(66% - 34px); margin: 0 0 -2px 12px; } /* beside the others. Where there is no room for both, the stage is cut before the name */
+.st-name h2 { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 7px 50px 9px 36px; background: var(--gold); color: var(--ink); font: 900 30px/1.4 var(--sans); }
+.st-name p { display: flex; min-width: 0; white-space: nowrap; align-items: center; gap: 13px; margin-left: -12px; padding: 0 34px; background: var(--plate); }
 .gems { display: flex; align-items: center; gap: 8px; }
 .gems i { width: 13px; height: 13px; border: 2px solid var(--gold); transform: rotate(45deg) scale(0.9); }
 .gems i.is-on { background: var(--gold); transform: rotate(45deg); }
+.gems, .st-score, .st-name .gain { flex: none; }
+.st-bond { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .st-name .gain { color: var(--gold); }
 .st-name .gain.bad { color: #ffb4ad; }
 .st-frame { padding-top: 3px; background: var(--edge); clip-path: polygon(0 0, 100% 0, 100% calc(100% - 34px), calc(100% - 34px) 100%, 0 100%); }

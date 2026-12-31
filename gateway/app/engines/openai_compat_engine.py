@@ -54,7 +54,7 @@ from .base import (
     EngineCallbacks,
     VoiceEngine,
 )
-from ..voice_service import VoiceService
+from ..voice_service import VoiceService, explain_service_error
 from .history import for_model
 from .reply_pipeline import ReplyPipeline, reason_for_log
 
@@ -309,7 +309,7 @@ class OpenAICompatEngine(VoiceEngine):
                 "error": format_llm_http_error(resp2.status_code, resp2.text, content_type=resp2.headers.get("content-type", ""), model=model),
             }
         except Exception as exc:
-            return {"ok": False, "base_url": base_url, "error": str(exc)}
+            return {"ok": False, "base_url": base_url, "error": explain_service_error(exc, kind="llm")}
 
     async def _stream_llm_and_tts(
         self,

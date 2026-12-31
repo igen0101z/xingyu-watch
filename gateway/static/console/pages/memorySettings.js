@@ -5,7 +5,7 @@ import { ModelPick } from "../components/ModelPick.js";
 import { Switch } from "../components/Switch.js";
 import { forgetKeys, keepKeysHome, settled, useDraft } from "../draft.js";
 import { L } from "../lang/index.js";
-import { originOf } from "../services.js";
+import { beside, originOf } from "../services.js";
 import { modelById, store } from "../store.js";
 
 const W = L.memory.set;
@@ -118,7 +118,7 @@ export const MemorySettings = {
     const test = () => run("test", "/api/memories/test-embedding", {}, (d) => (d.provider === "none" ? W.testOff : W.testOk(d.model || d.model_key, d.dims, Math.round(d.latency_ms ?? 0))));
     const reindex = () => run("index", "/api/memories/reindex", { force_all: false }, (d) => { changed.value = false; if (d.stats) store.memoryStats = d.stats; return W.reindexed(d.embedded_now ?? 0); });
 
-    return { L, W, TOGGLES, EMBED, cfg, on, save, groups, tidier, embedder, model, modelMissing, form, changed, picking, note, busy, useEmbedder, useModel, useServer, clearKey, keySays, request, pick, test, reindex };
+    return { L, W, beside, TOGGLES, EMBED, cfg, on, save, groups, tidier, embedder, model, modelMissing, form, changed, picking, note, busy, useEmbedder, useModel, useServer, clearKey, keySays, request, pick, test, reindex };
   },
   template: /* html */ `
     <div class="main-in">
@@ -149,7 +149,7 @@ export const MemorySettings = {
             <label class="row"><span class="grow">{{ W.mode }}</span><select :value="cfg.memory_retrieval_mode || 'hybrid'" @change="save({ memory_retrieval_mode: $event.target.value })"><option v-for="(name, id) in W.modes" :key="id" :value="id">{{ id === "hybrid" && embedder === "none" ? L.memory.byWords : name }}</option></select></label>
             <label class="row"><span class="grow">{{ W.embedder }}</span><select :value="embedder" @change="useEmbedder($event.target.value)"><option v-for="(name, id) in W.embedders" :key="id" :value="id">{{ name }}</option></select></label>
             <template v-if="embedder === 'openai_compat'">
-              <label class="row is-wide"><span class="grow">{{ W.url }}</span><input type="text" inputmode="url" placeholder="http://127.0.0.1:11434/v1" v-model="form.url" @change="useServer" @blur="useServer" /></label>
+              <label class="row is-wide"><span class="grow">{{ W.url }}</span><input type="text" inputmode="url" :placeholder="beside('http://127.0.0.1:11434/v1')" v-model="form.url" @change="useServer" @blur="useServer" /></label>
               <label class="row is-wide"><span class="grow">{{ W.key }}</span><input type="password" autocomplete="off" :placeholder="keySays" v-model="form.key" @change="useServer" @blur="useServer" /><button v-if="cfg.memory_embedding_api_key_set" type="button" class="btn danger" @click="clearKey">{{ W.keyClear }}</button></label>
             </template>
             <div v-if="embedder !== 'none'" class="row is-name"><label class="grow" for="embed-model">{{ W.embedModel }}</label><input id="embed-model" type="text" :placeholder="EMBED[embedder] || L.models.modelNone" v-model="form.model" v-model-name @change="useModel(form.model)" /><button type="button" class="btn soft" @click="pick">{{ L.pick.open }}</button></div>

@@ -82,7 +82,7 @@ def create_app() -> FastAPI:
 
     config_mgr = ConfigManager()
     make_first_key(config_mgr)
-    app = FastAPI(title="WatchBot Gateway", version=__version__, lifespan=_lifespan)
+    app = FastAPI(title="XingYu Gateway", version=__version__, lifespan=_lifespan)
     if cors_origins := other_websites_allowed(config_mgr.settings):
         app.add_middleware(
             CORSMiddleware,

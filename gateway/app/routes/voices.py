@@ -17,6 +17,7 @@ from ..storage import what_failed
 from ..voice_profiles import VoiceLanguagePatch, VoiceProfileCreate, VoiceProfileUpdate, preset_voices
 from ..voice_providers import audio_mime_for_filename
 from ..voice_service import (
+    explain_service_error,
     format_service_error,
     list_voice_providers_public,
     normalize_openai_audio_base_url,
@@ -393,7 +394,7 @@ def build_voices_router(ctx: AppContext) -> APIRouter:
         except Exception as exc:
             return {
                 "ok": False,
-                "error": format_service_error(exc, kind="voice"),
+                "error": explain_service_error(exc, kind="voice"),
                 "voices": [],
                 "by_language": {},
                 "default_voices": {},

@@ -32,6 +32,7 @@ from ..model_profiles import (
 from ..profiles import CharacterProfile, ProfileManager, annotate_user_message_with_time
 from ..voice_profiles import VoiceProfile, VoiceProfileManager
 from ..voice_service import (
+    explain_service_error,
     EMOJI_RE,
     OPENAI_AUDIO_DEFAULT_ASR_MODEL,
     OPENAI_AUDIO_DEFAULT_BASE_URL,
@@ -241,7 +242,7 @@ class OmlxEngine(VoiceEngine):
                 },
             }
         except Exception as exc:
-            return {"ok": False, "url": url, "error": str(exc)}
+            return {"ok": False, "url": url, "error": explain_service_error(exc, kind="llm")}
 
     async def transcribe(
         self,

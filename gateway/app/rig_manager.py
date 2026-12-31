@@ -581,8 +581,9 @@ class RigManager:
 
         cw, ch = rig.get("canvas_w", 1024), rig.get("canvas_h", 1024)
         fx, fy, fw, fh = box[0] * cw, box[1] * ch, box[2] * cw, box[3] * ch
+        chin, fh = fy + fh, max(fh, fw * 1.15)  # the forehead may not be drawn where hair covers it, and her face came out larger (C-74)
         side = max(8, round(max(fw, fh) * 1.8))  # leaves room for bangs and hats
-        left, top = fx + fw / 2 - side / 2, fy + fh * 0.4 - side / 2
+        left, top = fx + fw / 2 - side / 2, chin - fh * 0.6 - side / 2
         face = Image.new("RGBA", (side, side))
         for layer in rig.get("layers", []):
             if layer.get("visible") is False or layer.get("emotion_only"):

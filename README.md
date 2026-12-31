@@ -73,7 +73,13 @@ flowchart LR
 
 ## Installation
 
-You need a computer, NAS or small server that runs Docker, and a chat model (an API key for a cloud service, or a local model you host). The Gateway does not need a graphics card. Speech and the watch are optional.
+You need a computer, NAS or small server, and a chat model (an API key for a cloud service, or a local model you host). The Gateway does not need a graphics card. Speech and the watch are optional.
+
+| Where it runs | Recommended |
+|---|---|
+| A NAS, a small server or a Mac, or if you want speech without a graphics card | Docker, as shown below |
+| A Windows PC, for text chat or cloud speech | The [Windows installer](docs/INSTALL.md#windows), which needs neither Docker nor Python |
+| Debian or Ubuntu | Docker, or [a system service](docs/INSTALL.md#debian-ubuntu) |
 
 ```bash
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -90,7 +96,6 @@ docker compose logs watchbot-gateway
 |---|---|
 | [Add speech](docs/INSTALL.md#speech) | Works without a graphics card too |
 | [Connect a watch](docs/INSTALL.md#watch) | A round Wear OS watch. Only tested on a Galaxy Watch 8 so far |
-| [Install without Docker](docs/INSTALL.md#without-docker) | Debian, Ubuntu, Windows |
 | [Connect from outside, forgotten key](docs/INSTALL.md#access-key-and-security) | HTTPS, VPN, generating a new key |
 
 ## Privacy

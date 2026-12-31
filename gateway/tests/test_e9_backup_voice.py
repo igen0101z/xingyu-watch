@@ -1536,3 +1536,43 @@ def test_e9_a_backup_on_another_mac_has_one_address_and_the_usual_models() -> No
 
     settings.backup_voice_asr_model = "another-model"
     assert svc.resolve_backup_config().asr_model == "another-model"
+
+
+def _status_after(monitor, change) -> tuple[str, str] | None:
+    """What the open page hears about listening and speaking after a change. The pong marks the end."""
+    change()
+    monitor.send_json({"type": "ping"})
+    told = [e for e in _recv_until(monitor, lambda e: e.get("type") == "pong") if e.get("type") == "voice_service_status"]
+    return (told[-1]["asr"], told[-1]["tts"]) if told else None
+
+
+def test_c74_an_open_page_hears_that_speech_was_set_up() -> None:
+    """The first time, too: it said “not set up” until the page was loaded again."""
+    with TestClient(create_app()) as client:
+        assert client.post("/api/config", json={"shared_voice_provider": "none"}).status_code == 200
+        with client.websocket_connect("/ws/monitor") as monitor:
+            first = monitor.receive_json()["voice_service_status"]
+            assert (first["asr"], first["tts"]) == ("none", "none")
+            service = {
+                "shared_voice_provider": "openai_audio",
+                "shared_voice_asr_base_url": "http://voice.local/v1",
+                "shared_voice_asr_model": "ears",
+                "shared_voice_tts_base_url": "http://voice.local/v1",
+                "shared_voice_tts_model": "tts-1",
+            }
+            assert _status_after(monitor, lambda: client.post("/api/config", json=service)) == ("main", "main")
+            assert _status_after(monitor, lambda: client.post("/api/config", json={"timezone": "Asia/Tokyo"})) is None  # nothing new
+            assert _status_after(monitor, lambda: client.post("/api/config", json={"shared_voice_provider": "none"})) == ("none", "none")
+
+
+def test_c74_an_open_page_hears_that_this_character_has_speech_of_its_own() -> None:
+    app = create_app()
+    own = ModelProfileCreate(id="own_voice", name="Own", llm_provider="openai_compat", llm_model="m", voice_pipeline="openai_audio", voice_base_url="http://voice.local/v1", voice_tts_base_url="http://voice.local/v1", voice_tts_model="tts-1")
+    with TestClient(app) as client:
+        assert client.post("/api/config", json={"shared_voice_provider": "none"}).status_code == 200
+        app.state.model_mgr.create(own)
+        assert client.post("/api/profiles", json={"id": "speaks", "name": "會說話", "model_profile_id": "own_voice"}).status_code == 200
+        app.state.voice_service._last_emitted_status = None  # as after a start of the Gateway
+        with client.websocket_connect("/ws/monitor") as monitor:
+            assert monitor.receive_json()["voice_service_status"]["tts"] == "none"
+            assert _status_after(monitor, lambda: client.post("/api/profiles/speaks/activate")) == ("main", "main")

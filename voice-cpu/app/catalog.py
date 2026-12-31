@@ -388,7 +388,7 @@ def format_download_plan(components: Sequence[str], *, kokoro_variant: str = "fp
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Manage WatchBot voice-cpu ONNX models (opt-in, SHA-256 verified).")
+    parser = argparse.ArgumentParser(description="Manage XingYu voice-cpu ONNX models (opt-in, SHA-256 verified).")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p_plan = sub.add_parser("plan", help="Show what will be downloaded, sizes, and licenses without downloading.")

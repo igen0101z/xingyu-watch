@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import socket
 from typing import Any, Literal
 
@@ -19,6 +18,7 @@ from ..config import RuntimeConfigUpdate
 from ..context import NO_CHARACTER, ApiTurn, AppContext
 from ..engines import EngineCallbacks
 from .. import clock
+from ..host import in_container
 from ..lang import tr
 from ..profiles import CharacterProfile, CharacterProfileUpdate
 from ..readiness import look
@@ -27,11 +27,6 @@ from ..voice_service import format_service_error
 from ..web_search import normalize_searxng_url, test_searxng_connection
 
 logger = logging.getLogger("watchbot.gateway")
-
-
-def in_container() -> bool:
-    """The image says so. What is found there are addresses of the container, and no watch can reach those."""
-    return bool(os.environ.get("WATCHBOT_IN_CONTAINER"))
 
 
 def get_lan_ips() -> list[str]:
@@ -322,6 +317,7 @@ def build_system_router(ctx: AppContext) -> APIRouter:
             if not prof.id:
                 return {"ok": False, "error": tr(NO_CHARACTER)}
             await ctx.stop_turns()
+            await ctx.stop_voices()
             turn = ApiTurn(ctx, prof.id, first_watch, callbacks, answer(req, text, prof, callbacks))
             ctx.sessions.add(turn)
         try:

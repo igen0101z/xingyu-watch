@@ -1,3 +1,5 @@
+import { store } from "./store.js";
+
 // The services a model can run on: how the Gateway knows each one, where it is, and which settings it has. Their names are in the language file.
 const SERVICES = {
   omlx: { provider: "omlx" },
@@ -21,7 +23,11 @@ export const CLOUD = Object.keys(SERVICES).filter((id) => !LOCAL.includes(id));
 const HOSTS = [["deepseek.com", "deepseek"], ["x.ai", "xai"], ["z.ai", "zhipu"], ["bigmodel.cn", "zhipu"], ["openai.com", "openai"], ["openrouter.ai", "openrouter"]];
 
 const hostOf = (url) => { try { return new URL(url.includes("://") ? url : `http://${url}`).hostname.replace(/^\[|\]$/g, ""); } catch (_) { return ""; } };
-export const isThisMachine = (url) => /^(127\.\d+\.\d+\.\d+|localhost|::1)$/.test(hostOf((url || "").trim()));
+const isThisMachine = (url) => /^(127\.\d+\.\d+\.\d+|localhost|::1)$/.test(hostOf((url || "").trim()));
+// A service on the computer the Gateway runs on. In Docker, 127.0.0.1 is the container itself.
+const DOCKER_HOST = "host.docker.internal";
+export const beside = (url) => (store.inContainer ? url.replace("127.0.0.1", DOCKER_HOST) : url);
+export const placeOf = (url) => (isThisMachine(url) ? (store.inContainer ? "container" : "here") : hostOf((url || "").trim()) === DOCKER_HOST ? "docker" : "away");
 // Where a watch finds the Gateway. The address this page was opened with is known to work from somewhere else, and in Docker it is the only
 // one: the Gateway sees only the addresses of the container. Others are not told a name, because a watch cannot look up most of them.
 export function watchUrls(own, { protocol, hostname, port }) {
@@ -45,12 +51,12 @@ export const isOfficialOpenAiUrl = (url) => {
   const text = (url || "").trim();
   return !text || hostOf(text).toLowerCase() === "api.openai.com";
 };
-const isNearby = (host) => !/[.:]/.test(host) || /\.(local|lan|localhost)$/.test(host) || /^(::1$|f[cd]|fe80:|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host);
-// The computer behind an address, the way the Gateway tells whether a stored key still belongs to it
-export function originOf(url) {
+const isNearby = (name, host = name.replace(/\.$/, "")) => !/[.:]/.test(host) || /\.(local|lan|localhost)$/.test(host) || host === DOCKER_HOST || /^(::1$|f[cd]|fe80:|127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(host);
+// The computer behind an address, the way the Gateway tells whether a stored key still belongs to it. Claude is always asked with https.
+export function originOf(url, service = "") {
   const text = (url || "").trim();
   if (!text) return "";
-  try { return new URL(text.includes("://") ? text : `${isNearby(hostOf(text)) ? "http" : "https"}://${text}`).origin; } catch (_) { return text; }
+  try { return new URL(text.includes("://") ? text : `${isNearby(hostOf(text)) && service !== "anthropic" ? "http" : "https"}://${text}`).origin; } catch (_) { return text; }
 }
 // The key for speech: its own one, or the one for recognition when both run on the same computer
 export function speechKey(kind, speechUrl, ownKey, hearingUrl, hearingKey) {
@@ -68,7 +74,7 @@ export function serviceOf(m) {
 }
 
 // What a model gets when it moves to another service
-export const startOf = (id) => ({ llm_provider: SERVICES[id].provider || "openai_compat", llm_preset: SERVICES[id].preset || "custom", llm_base_url: SERVICES[id].url || "", llm_model: SERVICES[id].model || "" });
+export const startOf = (id) => ({ llm_provider: SERVICES[id].provider || "openai_compat", llm_preset: SERVICES[id].preset || "custom", llm_base_url: beside(SERVICES[id].url || ""), llm_model: SERVICES[id].model || "" });
 
 // An oMLX without an address is the shared one, and has its key. One with an address of its own can have a key of its own.
 export const takesKey = (id, url) => fieldsOf(id).key && (id !== "omlx" || !!String(url || "").trim());

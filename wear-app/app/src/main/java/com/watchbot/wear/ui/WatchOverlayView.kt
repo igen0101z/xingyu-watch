@@ -55,6 +55,7 @@ class WatchOverlayView @JvmOverloads constructor(
     private var subtitle: String = ""
     private var subtitleHideAtMs: Long = 0L
     private var telemetryBadge: String = ""
+    private var telemetryBadgeHeading: String = "" // a small line above it
     private var telemetryBadgeHideAtMs: Long = 0L
     private var pushToTalkMode: Boolean = false
 
@@ -104,7 +105,7 @@ class WatchOverlayView @JvmOverloads constructor(
         setShadowLayer(4f, 0f, 1.5f, Color.argb(200, 0, 0, 0))
     }
 
-    private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -238,16 +239,50 @@ class WatchOverlayView @JvmOverloads constructor(
         return parts.lastOrNull() ?: trimmed
     }
 
+    /** One line, or a small heading and a larger line below it. A name that somebody made up can be long: it gets smaller, then it is cut (C-74). */
+    private fun drawBadge(canvas: Canvas, w: Float, h: Float, cx: Float, r: Float, accent: Int) {
+        val two = telemetryBadgeHeading.isNotBlank()
+        val top = h * 0.236f - r * 0.055f
+        val tall = r * (if (two) 0.225f else 0.110f)
+        val corner = if (two) r * 0.095f else tall * 0.5f
+        val room = w * (if (two) 0.62f else 0.56f) - r * 0.14f
+
+        val headSize = r * 0.058f
+        badgeTextPaint.textSize = headSize
+        val headW = if (two) badgeTextPaint.measureText(telemetryBadgeHeading) else 0f
+        val size = r * (if (two) 0.086f else 0.060f)
+        badgeTextPaint.textSize = size
+        badgeTextPaint.textSize = (size * room / badgeTextPaint.measureText(telemetryBadge)).coerceIn(r * 0.056f, size)
+        val line = TextUtils.ellipsize(telemetryBadge, badgeTextPaint, room, TextUtils.TruncateAt.END).toString()
+        val wide = maxOf(headW, badgeTextPaint.measureText(line)) + r * (if (two) 0.16f else 0.12f)
+
+        rect.set(cx - wide * 0.5f, top, cx + wide * 0.5f, top + tall)
+        fillPaint.color = Color.argb(198, 12, 18, 34)
+        canvas.drawRoundRect(rect, corner, corner, fillPaint)
+        strokePaint.color = Color.argb(165, Color.red(accent), Color.green(accent), Color.blue(accent))
+        strokePaint.strokeWidth = r * 0.0055f
+        canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+        fun middle(y: Float) = y - (badgeTextPaint.ascent() + badgeTextPaint.descent()) * 0.5f
+        badgeTextPaint.color = Color.argb(246, 248, 250, 252)
+        canvas.drawText(line, cx, middle(top + tall * (if (two) 0.66f else 0.5f)), badgeTextPaint)
+        if (!two) return
+        badgeTextPaint.textSize = headSize
+        badgeTextPaint.color = accent
+        canvas.drawText(telemetryBadgeHeading, cx, middle(top + tall * 0.27f), badgeTextPaint)
+    }
+
     fun showTransientMessage(msg: String, durationMs: Long = 3000L) {
         subtitle = msg
         subtitleHideAtMs = System.currentTimeMillis() + durationMs
         invalidate()
     }
 
-    fun showTelemetryBadge(text: String, durationMs: Long = 6500L) {
+    fun showTelemetryBadge(text: String, durationMs: Long = 6500L, heading: String = "") {
         val cleaned = text.trim()
         if (cleaned.isEmpty()) return
         telemetryBadge = cleaned
+        telemetryBadgeHeading = heading
         telemetryBadgeHideAtMs = System.currentTimeMillis() + durationMs
         invalidate()
     }
@@ -410,23 +445,7 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawText(timeFmt.format(now), cx, clockBaselineY, clockPaint)
 
         // 4.5 Transient sensor badge (only shown briefly when character references HR / steps / battery!)
-        if (telemetryBadge.isNotBlank()) {
-            val badgeH = r * 0.110f
-            val badgeR = badgeH * 0.5f
-            val badgeCy = h * 0.236f
-            badgeTextPaint.textSize = r * 0.060f
-            val badgeTextW = badgeTextPaint.measureText(telemetryBadge)
-            val badgeW = (badgeTextW + r * 0.12f).coerceAtMost(w * 0.56f)
-            rect.set(cx - badgeW * 0.5f, badgeCy - badgeR, cx + badgeW * 0.5f, badgeCy + badgeR)
-            fillPaint.color = Color.argb(198, 12, 18, 34)
-            canvas.drawRoundRect(rect, badgeR, badgeR, fillPaint)
-            strokePaint.color = Color.argb(165, Color.red(themeAccent), Color.green(themeAccent), Color.blue(themeAccent))
-            strokePaint.strokeWidth = r * 0.0055f
-            canvas.drawRoundRect(rect, badgeR, badgeR, strokePaint)
-            badgeTextPaint.color = Color.argb(246, 248, 250, 252)
-            val badgeBaseY = badgeCy - (badgeTextPaint.ascent() + badgeTextPaint.descent()) * 0.5f
-            canvas.drawText(telemetryBadge, cx, badgeBaseY, badgeTextPaint)
-        }
+        if (telemetryBadge.isNotBlank()) drawBadge(canvas, w, h, cx, r, themeAccent)
 
         // 5. Bottom live subtitle overlay (or connection prompt when unpaired / replaced)
         val displaySubtitle = when {

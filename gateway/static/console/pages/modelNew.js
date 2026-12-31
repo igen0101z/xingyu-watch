@@ -5,7 +5,7 @@ import { ModelPick } from "../components/ModelPick.js";
 import { Pop } from "../components/Pop.js";
 import { keepKeysHome } from "../draft.js";
 import { L } from "../lang/index.js";
-import { CLOUD, fieldsOf, isThisMachine, LOCAL, originOf, startOf, takesKey } from "../services.js";
+import { CLOUD, fieldsOf, placeOf, LOCAL, originOf, startOf, takesKey } from "../services.js";
 import { store } from "../store.js";
 import { newIdProblem } from "./voiceNew.js";
 
@@ -24,7 +24,7 @@ export const ModelNew = {
       Object.assign(f, { service, llm_base_url, llm_model, llm_api_key: "", voice_pipeline: "shared_omlx" }, mine ? {} : { name: W.names[service] }); // a key never goes along to another service
     }
     choose("deepseek");
-    const { look, left } = keepKeysHome(() => f.service, f, () => ({ llm_api_key: originOf(f.llm_base_url || startOf(f.service).llm_base_url) }));
+    const { look, left } = keepKeysHome(() => f.service, f, () => ({ llm_api_key: originOf(f.llm_base_url || startOf(f.service).llm_base_url, f.service) }));
     const keySays = computed(() => (left("llm_api_key") ? W.keyAgain : has.value.local ? W.keyOptional : C.keyLater));
 
     const problem = ref(""), busy = ref(false), picking = ref(null);
@@ -49,7 +49,7 @@ export const ModelNew = {
       busy.value = false;
     }
     const groups = [[W.local, LOCAL], [W.cloud, CLOUD]];
-    return { L, W, C, f, has, isThisMachine, choose, problem, busy, picking, openPick, submit, groups, look, keySays };
+    return { L, W, C, f, has, placeOf, choose, problem, busy, picking, openPick, submit, groups, look, keySays };
   },
   template: /* html */ `
     <pop v-slot="{ close }" :title="C.title" keep @close="$emit('close')">
@@ -57,7 +57,7 @@ export const ModelNew = {
         <div v-for="[title, ids] in groups" :key="title" role="group" :aria-label="title"><p class="label">{{ title }}</p><div class="chips"><button v-for="id in ids" :key="id" type="button" class="chip" :aria-pressed="f.service === id" @click="choose(id)">{{ W.services[id] }}</button></div></div>
         <label><span>{{ W.name }}</span><input v-model="f.name" class="input" type="text" maxlength="24" /></label>
         <p v-if="has.muse" class="sub">{{ C.muse }}</p>
-        <label v-if="has.url"><span>{{ W.url }}</span><input v-model="f.llm_base_url" class="input" type="text" inputmode="url" :placeholder="f.service === 'omlx' ? W.urlShared : 'https://…/v1'" /><span v-if="has.local && f.service !== 'omlx'" class="sub tip">{{ W.lan(f.service, isThisMachine(f.llm_base_url)) }}</span></label>
+        <label v-if="has.url"><span>{{ W.url }}</span><input v-model="f.llm_base_url" class="input" type="text" inputmode="url" :placeholder="f.service === 'omlx' ? W.urlShared : 'https://…/v1'" /><span v-if="has.local && f.service !== 'omlx'" class="sub tip">{{ W.lan(f.service, placeOf(f.llm_base_url)) }}</span></label>
         <label v-if="has.key"><span>{{ W.key }}</span><input v-model="f.llm_api_key" class="input" type="password" autocomplete="off" :placeholder="keySays" /></label>
         <div v-if="!has.muse"><label class="label" for="m-new-model">{{ W.model }}</label><div class="with-btn"><input id="m-new-model" v-model="f.llm_model" class="input" type="text" :placeholder="W.modelNone" v-model-name /><button type="button" class="btn soft" @click="openPick">{{ L.pick.open }}</button></div></div>
         <label v-if="has.gemini"><span>{{ W.voice.title }}</span><select v-model="f.voice_pipeline" class="input"><option v-for="kind in ['shared_omlx', 'gemini_live']" :key="kind" :value="kind">{{ W.voice.kinds[kind][0] }}</option></select></label>

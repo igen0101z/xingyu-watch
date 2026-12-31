@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes the WatchBot CPU voice service: systemd unit, models and Python environment. If the Gateway on this machine
+# Removes the XingYu CPU voice service: systemd unit, models and Python environment. If the Gateway on this machine
 # was using it, the Gateway goes back to "no voice" (text only).
 set -euo pipefail
 

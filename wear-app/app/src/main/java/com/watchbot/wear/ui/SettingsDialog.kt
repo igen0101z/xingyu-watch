@@ -825,16 +825,13 @@ object SettingsDialog {
                     (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10f)
                 }
             )
-            languageCard.addView(
-                TextView(context).apply {
-                    text = context.getString(R.string.language)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-                    setTextColor(WatchConsoleTheme.TEXT_PRIMARY)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    maxLines = 1
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-            )
+            val languageLabel = TextView(context).apply {
+                text = context.getString(R.string.language)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextColor(WatchConsoleTheme.TEXT_PRIMARY)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+            }
             fun languageNow() = if (activeItem != null) spokenLanguage(languageProvider()).label else ""
             val languageText = TextView(context).apply {
                 text = languageNow()
@@ -842,7 +839,7 @@ object SettingsDialog {
                 setTextColor(WatchConsoleTheme.TEXT_SUB)
                 maxLines = 1
             }
-            languageCard.addView(languageText)
+            languageCard.addView(LabelAndValue(context, languageLabel, languageText, dp(8f)))
             if (activeItem != null) languageCard.addView(makeIcon(R.drawable.ic_lucide_next, 18f, WatchConsoleTheme.TEXT_SUB))
             pageContainer.addView(languageCard)
 
@@ -940,19 +937,18 @@ object SettingsDialog {
                     showPage(Page.CONNECTION, true)
                 }
             }
-            connCard.addView(
-                TextView(context).apply {
-                    text = context.getString(R.string.connection)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
-                    setTextColor(WatchConsoleTheme.TEXT_PRIMARY)
-                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                }
-            )
+            val connLabel = TextView(context).apply {
+                text = context.getString(R.string.connection)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15.5f)
+                setTextColor(WatchConsoleTheme.TEXT_PRIMARY)
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                maxLines = 1
+            }
+            val connState = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
             val connDot = makeStatusDot(8f).apply {
                 (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(6f)
             }
-            connCard.addView(connDot)
+            connState.addView(connDot)
             val connText = TextView(context).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 maxLines = 1
@@ -961,7 +957,8 @@ object SettingsDialog {
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { marginEnd = dp(4f) }
             }
-            connCard.addView(connText)
+            connState.addView(connText)
+            connCard.addView(LabelAndValue(context, connLabel, connState, dp(8f)))
 
             fun refreshConnection() {
                 val now = connectionProvider()
@@ -1634,5 +1631,26 @@ object SettingsDialog {
             val cx = if (checked) w - pad - thumbR else pad + thumbR
             canvas.drawCircle(cx, h * 0.5f, thumbR, thumbPaint)
         }
+    }
+}
+
+/** What a row sets, and what it is set to: side by side, or below each other where the screen is too narrow for the words (C-74). */
+private class LabelAndValue(context: Context, private val label: TextView, private val value: View, private val gap: Int) : LinearLayout(context) {
+    init {
+        gravity = Gravity.CENTER_VERTICAL
+        layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        addView(label, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+        addView(value, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        label.measure(free, free)
+        value.measure(free, free)
+        val stacked = label.measuredWidth + gap + value.measuredWidth > MeasureSpec.getSize(widthMeasureSpec)
+        orientation = if (stacked) VERTICAL else HORIZONTAL
+        (label.layoutParams as LayoutParams).apply { width = if (stacked) LayoutParams.WRAP_CONTENT else 0; weight = if (stacked) 0f else 1f }
+        (value.layoutParams as LayoutParams).leftMargin = if (stacked) 0 else gap
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }

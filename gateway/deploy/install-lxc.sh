@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-command installer for WatchBot Gateway inside a Debian/Ubuntu Proxmox VE LXC
+# One-command installer for XingYu Gateway inside a Debian/Ubuntu Proxmox VE LXC
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,7 +15,7 @@ fi
 FORWARDED_ALLOW_IPS="${WATCHBOT_FORWARDED_ALLOW_IPS:-127.0.0.1}"
 SERVICE_NAME="watchbot"
 
-echo "[WatchBot] Installing into ${GATEWAY_DIR} (port ${PORT})..."
+echo "[XingYu] Installing into ${GATEWAY_DIR} (port ${PORT})..."
 
 if command -v apt-get >/dev/null 2>&1; then
   export DEBIAN_FRONTEND=noninteractive
@@ -33,7 +33,7 @@ if ! new_enough .venv/bin/python || ! .venv/bin/python -m pip --version >/dev/nu
   if new_enough python3; then
     python3 -m venv .venv
   else
-    echo "[WatchBot] XingYu needs Python 3.11 or later, and this system has $(python3 --version). Downloading Python 3.11 into this folder (about 30 MB)..."
+    echo "[XingYu] XingYu needs Python 3.11 or later, and this system has $(python3 --version). Downloading Python 3.11 into this folder (about 30 MB)..."
     rm -rf .uv
     python3 -m venv .uv
     .uv/bin/pip install --quiet --upgrade pip uv
@@ -63,7 +63,7 @@ fi
 
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
-Description=WatchBot Voice & 2.5D Avatar Gateway
+Description=XingYu Voice & 2.5D Avatar Gateway
 After=network-online.target
 Wants=network-online.target
 
@@ -88,7 +88,7 @@ systemctl restart "${SERVICE_NAME}"
 IP_ADDR="$(hostname -I 2>/dev/null | awk '{print $1}')"
 echo ""
 echo "====================================================="
-echo "  WatchBot Gateway systemd service is RUNNING!"
+echo "  XingYu Gateway systemd service is RUNNING!"
 echo "  LAN Web Console : http://${IP_ADDR:-<LXC_IP>}:${PORT}"
 echo "  LAN Watch WS    : ws://${IP_ADDR:-<LXC_IP>}:${PORT}/ws/watch"
 if [ -n "${GENERATED_TOKEN}" ]; then

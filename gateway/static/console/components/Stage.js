@@ -49,7 +49,7 @@ export const Stage = {
           <h2 class="cut" :title="profile.name">{{ profile.name }}</h2>
           <p v-if="status || bond || talk.reading" class="cut">
             <template v-if="status">{{ L.chat.states[status] }}</template>
-            <template v-else-if="bond"><span class="gems" role="img" :aria-label="L.chat.step(bond.level)"><i v-for="n in 5" :key="n" :class="{ 'is-on': n <= bond.level }"></i></span>{{ bond.title }}<span class="st-score">{{ bond.score }} / 100</span></template>
+            <template v-else-if="bond"><span class="gems" role="img" :aria-label="L.chat.step(bond.level)"><i v-for="n in 5" :key="n" :class="{ 'is-on': n <= bond.level }"></i></span><span class="st-bond" :title="bond.title">{{ bond.title }}</span><span class="st-score">{{ bond.score }} / 100</span></template>
             <seen />
             <b v-if="bond && talk.gain" :class="['gain', { bad: talk.gain.delta < 0 }]">{{ talk.gain.delta > 0 ? '+' : '' }}{{ talk.gain.delta }}</b>
           </p>

@@ -1,7 +1,7 @@
 // The rows of a voice service: addresses, keys and models. Used for the shared and the backup service, and for the own one of a model.
 import { computed } from "../../vendor/vue.js";
 import { L } from "../lang/index.js";
-import { isOfficialOpenAiUrl } from "../services.js";
+import { beside, isOfficialOpenAiUrl } from "../services.js";
 
 const W = L.settings.voicePage;
 
@@ -14,7 +14,7 @@ export const VoiceFields = {
     set: { type: Function, required: true }, // whether a key is stored
     gone: { type: Function, default: () => false }, // whether the stored key belongs to another address
     usual: { type: Object, default: () => ({}) }, // the models that are used when a row is left empty
-    omlxHint: { type: String, default: "http://127.0.0.1:8000/v1" },
+    omlxHint: { type: String, default: () => beside("http://127.0.0.1:8000/v1") },
   },
   emits: ["pick", "voices", "clear"],
   setup(props) {

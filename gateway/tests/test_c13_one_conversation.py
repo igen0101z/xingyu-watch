@@ -81,6 +81,14 @@ class World:
     def said(self, who: str = "a") -> list[str]:
         return [m["text"] for m in self.client.get(f"/api/history?profile_id={who}").json()["messages"]]
 
+    def wait_until_said(self, count: int) -> list[str]:
+        """An answer is written down only after "idle". The next question would end that as well."""
+        for _ in range(300):
+            if len(self.said()) >= count:
+                break
+            time.sleep(0.02)
+        return self.said()
+
 
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch):
@@ -233,6 +241,52 @@ def test_the_watch_stops_what_it_is_still_saying(world: World, way: str) -> None
         watch.now()
         world.client.post("/api/history/clear")
         assert "clear_audio" not in watch.now()  # there is nothing left to stop
+
+
+@pytest.mark.parametrize("speaker", ["watch", "monitor"])
+@pytest.mark.parametrize("way", ["at the same place", "at another page", "aloud, at the watch", "by HTTP"])
+def test_the_next_question_ends_what_is_still_heard_of_the_last_answer(world: World, speaker: str, way: str) -> None:
+    """The next answer would only be heard after all of the last one, or together with it (C-76)."""
+    world.turns["seconds"] = 20.0
+    with world.line(speaker) as first, world.line("watch" if "aloud" in way else "monitor") as other:
+        first.send("text", text="第一題")
+        first.until("sound")
+        first.until("status:idle")
+        assert world.wait_until_said(2) == ["第一題", "回答"]
+        world.turns["seconds"] = 0.02
+        if way == "by HTTP":
+            assert world.client.post("/api/send-text", json={"text": "第二題"}).json()["ok"]
+        elif "aloud" in way:
+            other.speak()
+        else:
+            (first if "same" in way else other).send("text", text="第二題")
+        assert "audio_start" not in first.until("clear_audio")  # or it would cut off the new answer
+        assert len(world.wait_until_said(4)) == 4 and world.said()[-1] == "回答"
+        later = first.now()
+        assert "clear_audio" not in later[later.index("audio_start") if "audio_start" in later else 0:]
+
+
+def test_a_shake_ends_only_what_is_said_at_the_watch(world: World) -> None:
+    world.turns["seconds"] = 20.0
+    with world.line("watch") as watch, world.line() as web:
+        web.send("text", text="問題")
+        web.until("sound")
+        web.until("status:idle")
+        watch.now()
+        for again in (False, True):
+            watch.send("shake", voice_reply=True)
+            seen = watch.until("status:idle")
+            assert ("clear_audio" in seen) == again  # the second time the watch itself is still speaking
+            if again:
+                assert seen.index("clear_audio") < seen.index("audio_start")
+            assert "clear_audio" not in web.now()  # also not the second time (GPT, 19th report)
+        world.turns["think"] = 5.0
+        watch.send("shake", voice_reply=True)
+        watch.until("status:thinking")
+        world.turns["think"] = 0.0
+        watch.send("shake", voice_reply=True)  # before she has said anything to the first one
+        watch.until("audio_start")
+        assert "clear_audio" not in web.now()
 
 
 def test_the_watch_is_told_whether_its_conversation_was_cleared(world: World, monkeypatch: pytest.MonkeyPatch) -> None:

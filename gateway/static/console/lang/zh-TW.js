@@ -135,7 +135,7 @@ export default {
     modelUnset: "尚未選擇模型",
     needModel: "請先選擇模型",
     moving: "變更服務後，須重新輸入金鑰。",
-    lan(service, here) {
+    lan(service, place) {
       const how = {
         ollama: "Ollama 須設定環境變數 OLLAMA_HOST=0.0.0.0",
         lmstudio: "LM Studio 須啟用「Serve on Local Network」",
@@ -143,7 +143,12 @@ export default {
         sglang: "SGLang 啟動時須加上 --host 0.0.0.0",
       }[service];
       const allow = how ? `，並允許區域網路連線（${how}）` : "";
-      return here ? `127.0.0.1 代表 Gateway 主機。若模型在其他電腦上執行，請改為該電腦的 IP 位址${allow}。` : `若無法連線，請確認該電腦已開機${allow}。`;
+      return {
+        here: `127.0.0.1 代表 Gateway 主機。若模型在其他電腦上執行，請改為該電腦的 IP 位址${allow}。`,
+        container: "127.0.0.1 在 Docker 中代表容器本身。若模型在同一台主機上執行，請改為 host.docker.internal。",
+        docker: `host.docker.internal 代表執行 Docker 的主機。若無法連線，請確認模型服務已啟動${allow}。`,
+        away: `若無法連線，請確認該電腦已開機${allow}。`,
+      }[place];
     },
     zhipu: "中國大陸版帳號請改用 https://open.bigmodel.cn/api/paas/v4",
     other: "其他",
@@ -434,7 +439,7 @@ export default {
     builtin: "無法刪除內建立繪", remove: "刪除立繪",
     faces: "表情", neutral: "一般", happy: "開心", shy: "害羞", excited: "興奮", surprised: "驚訝", thinking: "思考",
     moves: "動作", nod: "點頭", tilt: "歪頭", talk: "說話", breeze: "微風", pat: "摸頭",
-    none: "尚無立繪", noneWhy: "請點選左上角的「新增立繪」。",
+    none: "尚無立繪", noneWhy: "請點選左上角的「新增立繪」。", noneGet: "可下載內建角色的立繪，或自行新增。",
     onWatch: "手錶顯示位置", autoFrame: "自動對準臉部", size: "大小", sideways: "左右", upDown: "上下",
     preview: "預覽（不會儲存）", turnX: "左右轉頭", turnY: "上下轉頭", lean: "頭部傾斜", mouthOpen: "張嘴程度", blushDepth: "腮紅深淺",
     motion: "動態效果", breath: "呼吸", hairSway: "頭髮擺動", earSway: "耳朵與耳環", headRange: "轉頭幅度", blushY: "腮紅位置", mouthY: "嘴巴位置",

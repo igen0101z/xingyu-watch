@@ -36,9 +36,34 @@ def strip_rp_artifacts(text: str) -> str:
     cleaned = _RP_EMPTY_PAREN_RE.sub("", cleaned)
     return cleaned
 
+
+# What she does instead of saying it: （鼓起腮幫子）, (smiles softly), *wags her tail*. It is shown and not spoken (C-78).
+_ACTION_RE = re.compile(r"[（(]([^（）()\n]{1,80})[）)]|(?<![\w*])\*(?![\s*])([^*\n]{1,80})(?<!\s)\*(?![\w*])")
+_ACTION_BEGUN_RE = re.compile(r"(?:(?<![:：;])[（(][^（）()\n]{0,80}|(?<![\w*])\*(?![\s*])[^*\n]{0,80})\Z")
+_PART_OF_A_WORD_RE = re.compile(r"[\w：:）)」』”’\"'*%]\Z")  # what comes before: 台北（Taipei）
+_WHEN = "零〇一二三四五六七八九十兩半點時分秒年月日號週周曜星期禮拜天上下中早晚午前後今明昨約左右到至"
+# A sentence of its own, a number or time, or a label such as （一） and （株）
+_SAID_IN_BRACKETS_RE = re.compile(rf"[。！？!?]\Z|(?<!\.)\.\Z|\d|\A[{_WHEN}～~、\s-]+\Z|\A[^笑汗泣哭嘆驚羞怒]\Z")
+
+
+def without_actions(text: str) -> str:
+    """`text` as it is spoken. Only what stands on its own is an action, and when in doubt it is said."""
+    said, at = "", 0
+    for m in _ACTION_RE.finditer(text):
+        before = said + text[at : m.start()]
+        if _PART_OF_A_WORD_RE.search(before.rstrip(" \t")) or _SAID_IN_BRACKETS_RE.search((m[1] or m[2]).strip()):
+            continue
+        said, at = before, m.end()
+    return said + text[at:]
+
+
+def only_actions(text: str) -> bool:
+    return bool(re.search(r"\w", text)) and not re.search(r"\w", without_actions(text))
+
 # Split cleanly on Chinese/Japanese/English sentence endings for fast first-sentence TTS
 SENTENCE_END_CHARS = set("。！？!?\n")
 CLAUSE_END_CHARS = set("，,、；;：:")
+_MAY_CUT = SENTENCE_END_CHARS | CLAUSE_END_CHARS | set(".…")
 _CLOSING = "\"'”’)」』）"
 _CLOSED_AFTER_RE = re.compile(r"[」』”’）)]+|[\"']+$")
 _NOT_AN_END_RE = re.compile(r"(?:\b(?:Mr|Mrs|Ms|Dr|Prof|St|Mt|Ave|Rd|Blvd|Jr|Sr|vs|etc|e\.g|i\.e|a\.m|p\.m)|\b[A-Z])\.$")
@@ -314,16 +339,22 @@ class SentenceChunker:
         while self._buf:
             cut_idx = -1
             for idx, ch in enumerate(self._buf):
+                if ch not in _MAY_CUT:
+                    continue
+                head = self._buf[: idx + 1]
+                if _ACTION_BEGUN_RE.search(head) or ch == "\n" and only_actions(head):
+                    continue  # an action stays in one piece, and together with what is said after it
+                length = len(without_actions(head).lstrip())
                 if ch in SENTENCE_END_CHARS and not (self._english and ch in "!?"):
                     # Avoid sending ultra-short fragments (e.g. "早安！" / "はい！") solo to Qwen3-TTS-Base,
                     # which can destabilize zero-shot voice timbre; merge them with the following sentence.
                     # Intentional: sentence-ending punctuation always uses `_first_min` to guard only against
                     # ultra-short fragments; `_normal_min` only applies to clause/comma splitting below.
-                    if ch == "\n" or idx + 1 >= self._first_min:
+                    if ch == "\n" or length >= self._first_min:
                         cut_idx = idx + 1
                         break
                     continue
-                if self._english and ch in ".…!?" and idx + 1 >= self._first_min and (end := end_of_sentence(self._buf, idx)):
+                if self._english and ch in ".…!?" and length >= self._first_min and (end := end_of_sentence(self._buf, idx)):
                     cut_idx = end
                     break
                 if self._english and ch in ",;:" and not self._buf[idx + 1 : idx + 2].isspace():
@@ -332,11 +363,11 @@ class SentenceChunker:
                 if (
                     self._emitted_count == 0
                     and ch in CLAUSE_END_CHARS
-                    and idx + 1 >= self._first_min
+                    and length >= self._first_min
                 ):
                     cut_idx = idx + 1
                     break
-                if ch in CLAUSE_END_CHARS and idx + 1 >= max(self._normal_min * 2, 32):
+                if ch in CLAUSE_END_CHARS and length >= max(self._normal_min * 2, 32):
                     cut_idx = idx + 1
                     break
             if cut_idx == -1:

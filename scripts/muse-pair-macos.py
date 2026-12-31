@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""WatchBot <-> Meta Muse One-Time BLE Pairing Helper for macOS (CoreBluetooth).
+"""XingYu <-> Meta Muse One-Time BLE Pairing Helper for macOS (CoreBluetooth).
 
 Lets you try one-time BLE pairing directly on Mac Studio / MacBook without
 needing a Raspberry Pi, and exports a single ``muse_pairing_bundle.json``
-(chmod 600) for one-click upload in WatchBot Web Console.
+(chmod 600) for one-click upload in XingYu Web Console.
 
 Setup on macOS (fastest, with uv):
   uv run --python 3.12 \
@@ -307,14 +307,14 @@ def run_macos_ble_pairing(sdk_token: str, output_path: Path, timeout_s: int) -> 
 
     if completed.is_set() and output_path.exists():
         print(f"\n🎉 Paired. Created {output_path} (permissions 600)")
-        print("Next: in the WatchBot web console, go to Settings → Chat models → Add model → Meta Muse (beta). After you create it, select \"Import credentials\" and choose this file. Delete the file once it is imported.")
+        print("Next: in the XingYu web console, go to Settings → Chat models → Add model → Meta Muse (beta). After you create it, select \"Import credentials\" and choose this file. Delete the file once it is imported.")
         return 0
     print("\n⚠️ Pairing did not finish (timed out or stopped). If the Muse app cannot find this Mac, run scripts/muse-pair-linux.sh on a Linux device instead.")
     return 1
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="WatchBot <-> Meta Muse One-Time Pairing Helper")
+    parser = argparse.ArgumentParser(description="XingYu <-> Meta Muse One-Time Pairing Helper")
     parser.add_argument("--sdk-token", default=os.environ.get("MUSE_SDK_TOKEN", ""), help="Muse SDK token (mgst_...)")
     parser.add_argument("--output", "-o", default="muse_pairing_bundle.json", help="Output bundle JSON path")
     parser.add_argument("--timeout", type=int, default=300, help="Pairing window timeout in seconds (default 300)")

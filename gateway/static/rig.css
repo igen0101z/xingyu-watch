@@ -54,6 +54,7 @@ body { overflow: hidden; background: var(--list); }
 
 .drop-zone { display: grid; justify-items: center; gap: 10px; padding: 16px 12px; border: 2px dashed var(--track); border-radius: 14px; text-align: center; color: var(--sub); transition: border-color 0.15s, background 0.15s; }
 .drop-zone p { text-wrap: pretty; }
+.drop-zone a { color: var(--acc); }
 .drop-zone b { margin: 0 3px; color: var(--text); word-break: keep-all; overflow-wrap: anywhere; }
 .drop-zone.dragover { border-color: var(--acc); background: var(--sel); }
 #importStatus { margin-top: 10px; }
@@ -97,6 +98,7 @@ body { overflow: hidden; background: var(--list); }
 .empty-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
 .empty-card { max-width: 360px; padding: 24px 28px; border-radius: 22px; background: rgb(36 35 43 / 0.94); color: #eceaf1; text-align: center; }
 .empty-card p { margin-top: 8px; color: #aaa7b7; }
+.empty-card .btn { margin: 18px auto 0; pointer-events: auto; }
 .toast { position: absolute; bottom: 20px; left: 50%; max-width: calc(100% - 32px); padding: 11px 20px; transform: translateX(-50%); border-radius: 22px; background: #eceaf1; color: #1d1c23; font-weight: 500; }
 .toast.bad { background: #f79a94; color: #1b0a09; }
 

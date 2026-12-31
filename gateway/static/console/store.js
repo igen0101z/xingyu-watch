@@ -28,6 +28,7 @@ export const store = reactive({
   storageWarnings: [],
   firstTime: false, // nobody has been talked to yet
   passwordSet: false, // there is a password to sign in with, besides the access key
+  inContainer: false, // the Gateway runs in Docker
   keyInLog: false, // the first key was made by the Gateway, and only its log says it
 });
 
@@ -58,6 +59,7 @@ export function apply(msg) {
     store.activeId = msg.profile_id || "";
     store.watchOn = !!msg.watch_connected;
     store.storageWarnings = msg.storage_warnings || [];
+    store.inContainer = !!msg.in_container;
     store.firstTime = !!msg.first_time;
     applyWatches(msg.watches_state, true);
   }

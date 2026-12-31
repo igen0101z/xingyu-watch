@@ -138,7 +138,7 @@ export default {
     modelUnset: "No model",
     needModel: "Choose a model first",
     moving: "After changing the service, you’ll have to enter the key again.",
-    lan(service, here) {
+    lan(service, place) {
       const how = {
         ollama: "for Ollama, set the environment variable OLLAMA_HOST=0.0.0.0",
         lmstudio: "in LM Studio, turn on “Serve on Local Network”",
@@ -146,7 +146,12 @@ export default {
         sglang: "start SGLang with --host 0.0.0.0",
       }[service];
       const allow = how ? ` and allow connections from the local network (${how})` : "";
-      return here ? `127.0.0.1 is the Gateway’s own host. If the model runs on another computer, use that computer’s IP address${allow}.` : `If it can’t be reached, check that the computer is on${allow}.`;
+      return {
+        here: `127.0.0.1 is the Gateway’s own host. If the model runs on another computer, use that computer’s IP address${allow}.`,
+        container: "In Docker, 127.0.0.1 is the container itself. If the model runs on the same computer, use host.docker.internal instead.",
+        docker: `host.docker.internal is the computer that runs Docker. If it can’t be reached, check that the model service is running${allow}.`,
+        away: `If it can’t be reached, check that the computer is on${allow}.`,
+      }[place];
     },
     zhipu: "For an account on the mainland China platform, use https://open.bigmodel.cn/api/paas/v4",
     other: "Other",
@@ -436,7 +441,7 @@ export default {
     builtin: "Built-in avatars can’t be deleted", remove: "Delete avatar",
     faces: "Expressions", neutral: "Neutral", happy: "Happy", shy: "Shy", excited: "Excited", surprised: "Surprised", thinking: "Thinking",
     moves: "Motions", nod: "Nod", tilt: "Tilt head", talk: "Talk", breeze: "Breeze", pat: "Pat",
-    none: "No avatars yet", noneWhy: "Choose “Add avatar” at the top left.",
+    none: "No avatars yet", noneWhy: "Choose “Add avatar” at the top left.", noneGet: "Download the avatars of the built-in characters, or add your own.",
     onWatch: "Position on the watch", autoFrame: "Center on the face", size: "Size", sideways: "Horizontal", upDown: "Vertical",
     preview: "Preview (not saved)", turnX: "Turn sideways", turnY: "Look up or down", lean: "Tilt", mouthOpen: "Open mouth", blushDepth: "Blush",
     motion: "Motion", breath: "Breathing", hairSway: "Hair", earSway: "Ears and earrings", headRange: "Head range", blushY: "Blush position", mouthY: "Mouth position",

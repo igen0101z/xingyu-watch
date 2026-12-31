@@ -41,7 +41,6 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         val isHeart: Boolean,
     )
 
-    private var avatarId: String = "qianwen"
     private var emotion: AvatarEmotion = AvatarEmotion.NEUTRAL
     private var emotionRevertAtMs: Long = 0L
     private var botStatus: BotStatus = BotStatus.OFFLINE
@@ -80,36 +79,7 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
     private val path = Path()
     private val rect = RectF()
 
-    override fun setAvatarTheme(avatarId: String) {
-        val normalized = if (avatarId.equals("gemini", ignoreCase = true)) "gemini" else "qianwen"
-        if (this.avatarId == normalized) return
-        this.avatarId = normalized
-        emotion = AvatarEmotion.NEUTRAL
-        emotionRevertAtMs = 0L
-        targetHeadTilt = 0f
-        targetLip = 0f
-        smoothLip = 0f
-        blushAlpha = 0.28f
-        particles.clear()
-        petBounce = 0.70f
-        val w = width.coerceAtLeast(1).toFloat()
-        val h = height.coerceAtLeast(1).toFloat()
-        for (i in 0 until 8) {
-            val angle = (i * 45f) * (PI / 180.0)
-            particles.add(
-                Particle(
-                    x = w * 0.5f,
-                    y = h * 0.48f,
-                    vx = (cos(angle) * 75.0).toFloat(),
-                    vy = (sin(angle) * 75.0 - 20.0).toFloat(),
-                    life = 0f,
-                    maxLife = 0.9f,
-                    size = 11f,
-                    isHeart = normalized == "qianwen" && i % 2 == 0,
-                )
-            )
-        }
-    }
+    override fun setAvatarTheme(avatarId: String) = Unit // the same figure for everybody who has no drawing
 
     override fun setEmotion(emotion: AvatarEmotion, holdMs: Long) {
         this.emotion = emotion
@@ -332,18 +302,15 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         drawParticles(canvas)
     }
 
-    private fun isGemini(): Boolean = avatarId == "gemini"
-
     private fun drawAuraBackground(canvas: Canvas, cx: Float, cy: Float, r: Float) {
         val centerColor = when {
             emotion == AvatarEmotion.SHY -> Color.rgb(86, 28, 84)
             botStatus == BotStatus.LISTENING -> Color.rgb(18, 58, 108)
             botStatus == BotStatus.THINKING -> Color.rgb(48, 32, 102)
-            isGemini() -> Color.rgb(64, 28, 108)
             emotion == AvatarEmotion.EXCITED || emotion == AvatarEmotion.HAPPY -> Color.rgb(24, 56, 122)
             else -> Color.rgb(19, 34, 78)
         }
-        val midColor = if (isGemini()) Color.rgb(18, 10, 38) else Color.rgb(8, 13, 30)
+        val midColor = Color.rgb(8, 13, 30)
         paint.shader = RadialGradient(
             cx,
             cy * 0.92f,
@@ -358,11 +325,7 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
 
     private fun drawBackHair(canvas: Canvas, cx: Float, cy: Float, r: Float, t: Float) {
         val hairSway = sin(t * 1.9f) * r * 0.022f
-        val colors = if (isGemini()) {
-            intArrayOf(Color.rgb(192, 132, 252), Color.rgb(129, 140, 248), Color.rgb(49, 46, 129))
-        } else {
-            intArrayOf(Color.rgb(59, 130, 246), Color.rgb(37, 99, 235), Color.rgb(23, 37, 84))
-        }
+        val colors = intArrayOf(Color.rgb(59, 130, 246), Color.rgb(37, 99, 235), Color.rgb(23, 37, 84))
         paint.shader = LinearGradient(
             cx, cy - r * 0.65f, cx, cy + r * 0.95f,
             colors,
@@ -409,7 +372,7 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         canvas.drawPath(path, paint)
 
         // Sailor / starry ribbon bow
-        paint.color = if (isGemini()) Color.rgb(147, 51, 234) else Color.rgb(37, 99, 235)
+        paint.color = Color.rgb(37, 99, 235)
         path.reset()
         path.moveTo(cx, cy + r * 0.62f)
         path.lineTo(cx - r * 0.18f, cy + r * 0.54f)
@@ -424,7 +387,7 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         path.close()
         canvas.drawPath(path, paint)
 
-        paint.color = if (isGemini()) Color.rgb(250, 204, 21) else Color.rgb(96, 165, 250)
+        paint.color = Color.rgb(96, 165, 250)
         canvas.drawCircle(cx, cy + r * 0.62f, r * 0.055f, paint)
     }
 
@@ -575,12 +538,8 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
                 path.addOval(rect, Path.Direction.CW)
                 canvas.clipPath(path)
 
-                // Deep sapphire (Qianwen) or vibrant starlight-amethyst (Hajimi) iris gradient
-                val irisColors = if (isGemini()) {
-                    intArrayOf(Color.rgb(109, 40, 217), Color.rgb(168, 85, 247), Color.rgb(103, 232, 249))
-                } else {
-                    intArrayOf(Color.rgb(29, 78, 216), Color.rgb(59, 130, 246), Color.rgb(125, 211, 252))
-                }
+                // Deep sapphire iris gradient
+                val irisColors = intArrayOf(Color.rgb(29, 78, 216), Color.rgb(59, 130, 246), Color.rgb(125, 211, 252))
                 paint.shader = LinearGradient(
                     ix, iy - irisR, ix, iy + irisR,
                     irisColors,
@@ -669,11 +628,7 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         val sway = sin(t * 2.2f) * r * 0.015f
 
         // Side locks framing face
-        val frontColors = if (isGemini()) {
-            intArrayOf(Color.rgb(233, 213, 255), Color.rgb(168, 85, 247), Color.rgb(99, 102, 241))
-        } else {
-            intArrayOf(Color.rgb(147, 197, 253), Color.rgb(59, 130, 246), Color.rgb(37, 99, 235))
-        }
+        val frontColors = intArrayOf(Color.rgb(147, 197, 253), Color.rgb(59, 130, 246), Color.rgb(37, 99, 235))
         paint.shader = LinearGradient(
             cx, cy - r * 0.55f, cx, cy + r * 0.55f,
             frontColors,
@@ -734,49 +689,18 @@ class ProceduralAnimeAvatarView @JvmOverloads constructor(
         path.quadTo(cx, cy - r * 0.42f, cx + r * 0.28f, cy - r * 0.34f)
         canvas.drawPath(path, strokePaint)
 
-        if (isGemini()) {
-            // Adorable twitching Gemini 4-point star cat ears for Hajimi!
-            val earTwitch = sin(t * 6.5f) * (if (petBounce > 0.1f || emotion == AvatarEmotion.EXCITED) 7f else 1.5f)
-            for (side in listOf(-1f, 1f)) {
-                val ex = cx + side * r * 0.34f
-                val ey = cy - r * 0.46f
-                canvas.save()
-                canvas.rotate(side * (16f + earTwitch), ex, ey)
-                // Outer cat ear
-                paint.color = Color.rgb(139, 92, 246)
-                path.reset()
-                path.moveTo(ex - r * 0.13f, ey + r * 0.08f)
-                path.lineTo(ex + side * r * 0.02f, ey - r * 0.23f)
-                path.lineTo(ex + r * 0.13f, ey + r * 0.08f)
-                path.close()
-                canvas.drawPath(path, paint)
-                // Pink inner ear
-                paint.color = Color.rgb(249, 168, 212)
-                path.reset()
-                path.moveTo(ex - r * 0.07f, ey + r * 0.05f)
-                path.lineTo(ex + side * r * 0.01f, ey - r * 0.14f)
-                path.lineTo(ex + r * 0.07f, ey + r * 0.05f)
-                path.close()
-                canvas.drawPath(path, paint)
-                // Glowing Gemini 4-point star charm on cat ear!
-                paint.color = Color.rgb(125, 211, 252)
-                drawSparkle(canvas, ex + side * r * 0.07f, ey + r * 0.02f, r * 0.075f)
-                canvas.restore()
-            }
-        } else {
-            // Cute white/ice-blue ribbons for Qianwen!
-            for (side in listOf(-1f, 1f)) {
-                val rx = cx + side * r * 0.38f
-                val ry = cy - r * 0.40f
-                paint.color = Color.rgb(240, 249, 255)
-                canvas.save()
-                canvas.rotate(side * 24f, rx, ry)
-                rect.set(rx - r * 0.11f, ry - r * 0.055f, rx + r * 0.11f, ry + r * 0.055f)
-                canvas.drawRoundRect(rect, r * 0.04f, r * 0.04f, paint)
-                paint.color = Color.rgb(96, 165, 250)
-                canvas.drawCircle(rx, ry, r * 0.032f, paint)
-                canvas.restore()
-            }
+        // White and ice-blue ribbons
+        for (side in listOf(-1f, 1f)) {
+            val rx = cx + side * r * 0.38f
+            val ry = cy - r * 0.40f
+            paint.color = Color.rgb(240, 249, 255)
+            canvas.save()
+            canvas.rotate(side * 24f, rx, ry)
+            rect.set(rx - r * 0.11f, ry - r * 0.055f, rx + r * 0.11f, ry + r * 0.055f)
+            canvas.drawRoundRect(rect, r * 0.04f, r * 0.04f, paint)
+            paint.color = Color.rgb(96, 165, 250)
+            canvas.drawCircle(rx, ry, r * 0.032f, paint)
+            canvas.restore()
         }
     }
 

@@ -1,7 +1,7 @@
 THIRD-PARTY MODELS AND SOFTWARE NOTICES (voice-cpu)
 =====================================================
 
-WatchBot `voice-cpu` does NOT bundle any model weights in this repository.
+XingYu `voice-cpu` does NOT bundle any model weights in this repository.
 Models are downloaded on demand from their official upstream releases only when
 explicitly selected by the user.
 

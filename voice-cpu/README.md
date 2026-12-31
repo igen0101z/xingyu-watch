@@ -1,4 +1,4 @@
-# WatchBot speech service for the CPU (`voice-cpu`)
+# XingYu speech service for the CPU (`voice-cpu`)
 
 [中文](README.zh-TW.md)
 

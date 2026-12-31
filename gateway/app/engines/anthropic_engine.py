@@ -46,7 +46,7 @@ from .base import (
     EngineCallbacks,
     VoiceEngine,
 )
-from ..voice_service import VoiceService
+from ..voice_service import VoiceService, explain_service_error
 from .history import for_model
 from .reply_pipeline import ReplyPipeline, reason_for_log
 
@@ -354,7 +354,7 @@ class AnthropicEngine(VoiceEngine):
                 "error": format_llm_http_error(resp.status_code, resp.text, content_type=resp.headers.get("content-type", ""), model=eff_model),
             }
         except Exception as exc:
-            return {"ok": False, "base_url": eff_base, "model": eff_model, "error": str(exc)}
+            return {"ok": False, "base_url": eff_base, "model": eff_model, "error": explain_service_error(exc, kind="llm")}
 
     async def _stream_llm_and_tts(
         self,

@@ -1200,13 +1200,6 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         persistCachedProfiles(availableProfiles)
         vibrateLight()
         gatewayClient.sendSetLanguage(chosen.id)
-        overlayView.setProfile(
-            name = formattedProfileName(currentProfileName, chosen.id),
-            badge = currentProfileBadge,
-            engine = currentEngine,
-            id = currentProfileId,
-            themeColorHex = currentThemeColor,
-        )
         overlayView.showTransientMessage(
             getString(R.string.switched_to, getString(chosen.called)),
             2200L,
@@ -1230,7 +1223,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         avatarController.setThemeColor(item.themeColor)
         avatarController.setAvatarTheme(item.avatarId)
         overlayView.setProfile(
-            name = formattedProfileName(item.name, item.languageMode),
+            name = item.name,
             badge = item.badge,
             engine = item.engine,
             id = item.id,
@@ -1241,8 +1234,6 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             gatewayClient.sendSetProfile(item.id)
         }
     }
-
-    private fun formattedProfileName(baseName: String, langMode: String): String = baseName + spokenLanguage(langMode).mark
 
     /**
      * The settings let the character shine through (A-M13). [amount] goes from 0, the main screen, to 1: then she stands still
@@ -1654,7 +1645,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             avatarController.setThemeColor(themeColor)
             avatarController.setAvatarTheme(avatarId)
             overlayView.setProfile(
-                name = formattedProfileName(name, currentLanguageMode),
+                name = name,
                 badge = badge,
                 engine = currentEngine,
                 id = profileId,
@@ -1664,7 +1655,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 vibrateLight()
                 val notSent = recordingDroppedAtMs > 0L && SystemClock.uptimeMillis() - recordingDroppedAtMs < 3000L
                 val switched = if (notSent) R.string.switched_to_not_sent else R.string.switched_to
-                val message = if (profileId.isBlank()) name else getString(switched, formattedProfileName(name, currentLanguageMode))
+                val message = if (profileId.isBlank()) name else getString(switched, name)
                 overlayView.showTransientMessage(message, if (notSent) 4500L else 2200L)
             }
         }
@@ -1818,13 +1809,14 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             affectionByProfile[profileId] = Triple(level, score, title)
             if (profileId != currentProfileId || delta == 0) return@runOnUiThread
             if (!isActivityResumed && !player.isPlayingOrQueued) return@runOnUiThread
+            val named = leveledUp && title.isNotBlank()
             val badgeText = when {
-                leveledUp && title.isNotBlank() -> getString(R.string.affection_stage_named, title)
+                named -> title
                 leveledUp -> getString(R.string.affection_stage, level)
                 delta > 0 -> getString(R.string.affection_change, "+$delta")
                 else -> getString(R.string.affection_change, "$delta")
             }
-            overlayView.showTelemetryBadge(badgeText, durationMs = if (leveledUp) 5200L else 3200L)
+            overlayView.showTelemetryBadge(badgeText, if (leveledUp) 5200L else 3200L, if (named) getString(R.string.affection_up) else "")
         }
     }
 

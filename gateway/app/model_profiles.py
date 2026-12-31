@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from . import config as _cfg_mod
 from .config import DATA_DIR, EngineMode, GatewaySettings, omlx_key_for
+from .host import DOCKER_HOST, beside
 from .lang import listed, tr
 from .profiles import OPENAI_COMPAT_PRESETS, CharacterProfile, CharacterProfileUpdate, ProfileManager
 from .storage import InFile, backup_corrupt_file, load_json_safe, sanitize_error_message
@@ -31,7 +32,8 @@ def is_local_endpoint(raw_url: str) -> bool:
     """Return True if `raw_url` targets a local/LAN/Tailscale host rather than a public internet domain.
 
     Covers loopback, RFC 1918 private IPs, IPv6 ULA/link-local, Tailscale CGNAT (100.64.0.0/10),
-    `.local` / `.lan` mDNS/LAN domains, and single-label hostnames without dots.
+    `.local` / `.lan` mDNS/LAN domains, single-label hostnames without dots, and the host as Docker calls it. Other names
+    that end in `.internal` can be servers of a company.
     """
     s = (raw_url or "").strip()
     if not s:
@@ -44,7 +46,7 @@ def is_local_endpoint(raw_url: str) -> bool:
         return False
     if not host:
         return False
-    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".lan"):
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local") or host.endswith(".lan") or host == DOCKER_HOST:
         return True
     try:
         ip = ipaddress.ip_address(host)
@@ -874,7 +876,7 @@ class ModelProfileManager(InFile):
         model = (req.llm_model or "").strip()
         api_key = (req.llm_api_key or "").strip()
         if req.llm_provider == "openai_compat":
-            base_url = base_url or str(preset_info.get("base_url") or "")
+            base_url = base_url or beside(str(preset_info.get("base_url") or ""))
         elif req.llm_provider == "anthropic":
             base_url = base_url or "https://api.anthropic.com"
         elif req.llm_provider == "muse_bridge":
@@ -974,7 +976,10 @@ class ModelProfileManager(InFile):
         URL is the shared one, which has its own key."""
         if provider in ("gemini", "muse_bridge"):
             return provider  # these ignore the URL
-        return cls._url_origin_key(base_url or ("https://api.anthropic.com" if provider == "anthropic" else ""))
+        if provider == "anthropic":  # there an address without http:// is asked with https, also at home
+            base_url = (base_url or "").strip() or "api.anthropic.com"
+            base_url = base_url if base_url.startswith(("http://", "https://")) else f"https://{base_url}"
+        return cls._url_origin_key(base_url)
 
     @classmethod
     def _key_to_keep(cls, provider: str, base_url: str, entered_key: str) -> str:
@@ -1430,7 +1435,7 @@ async def discover_provider_models(
 
             # Generic OpenAI-compatible (DeepSeek / xAI Grok / OpenAI / OpenRouter / Custom)
             preset_info = OPENAI_COMPAT_PRESETS.get((preset or "").strip().lower(), {})
-            eff_base = normalize_openai_base_url((base_url or "").strip() or str(preset_info.get("base_url") or ""))
+            eff_base = normalize_openai_base_url((base_url or "").strip() or beside(str(preset_info.get("base_url") or "")))
             if not eff_base:
                 return {"ok": False, "provider": prov, "error": tr("請輸入 API Base URL"), "models": []}
             headers = {"Accept": "application/json"}
@@ -1476,11 +1481,13 @@ async def discover_provider_models(
     except Exception as exc:
         if raise_errors:
             raise
+        from .voice_service import explain_service_error
+
         return {
             "ok": False,
             "provider": prov,
             "category": cat,
             "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-            "error": sanitize_error_message(exc, strip_urls=True),
+            "error": explain_service_error(exc),
             "models": [],
         }

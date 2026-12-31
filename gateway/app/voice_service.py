@@ -17,7 +17,8 @@ from typing import Any, Awaitable, Callable, Literal
 import httpx
 
 from .config import GatewaySettings, omlx_key_for
-from .engines.base import strip_rp_artifacts
+from .engines.base import strip_rp_artifacts, without_actions
+from .host import connection_advice
 from .lang import tr
 from .languages import as_heard, language_of
 from .model_profiles import (
@@ -123,7 +124,16 @@ def missing_part(exc: BaseException) -> str:
     return exc.response.headers.get("x-voice-missing", "") if isinstance(exc, httpx.HTTPStatusError) else ""
 
 
-def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm"] = "voice") -> str:
+def _model_not_there(resp: httpx.Response | None) -> str:
+    """The model that was asked for, when a 404 is about it and not about the address."""
+    try:
+        model = str(json.loads(resp.request.content)["model"]) if resp is not None else ""
+        return sanitize_error_message(model, strip_urls=True) if model and model in resp.text else ""  # somebody can have put a key there
+    except Exception:  # it was no JSON, or cannot be read any more
+        return ""
+
+
+def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm", "service"] = "voice") -> str:
     """Format connectivity or HTTP errors into a short sentence in the language of the console (never blank)."""
     if isinstance(exc, (VoiceServiceNotConfiguredError, VoiceServiceUnreachableError, ModelNotSelectedError)):
         return str(exc) or tr("語音服務沒有回應")
@@ -134,7 +144,7 @@ def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm"] = 
             content_type=exc.content_type,
             model=exc.model,
         )
-    label = tr("語音服務") if kind == "voice" else tr("對話模型")
+    label = {"voice": tr("語音服務"), "llm": tr("對話模型"), "service": tr("此服務")}[kind]
 
     def say(text: str, **values: object) -> str:
         said = tr(text, label=label, **values)
@@ -171,6 +181,8 @@ def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm"] = 
             return say("{label}暫時無法使用（{code}）", code=code)
         if code in (401, 403):
             return say("{label}驗證失敗（{code}）", code=code)
+        if code == 404 and (model := _model_not_there(resp)):
+            return say("{label}找不到模型「{model}」", model=model)
         if code == 404:
             return say("找不到{label}（404）")
         if code in (400, 422):
@@ -182,6 +194,12 @@ def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm"] = 
         return say("{label}傳回的格式錯誤")
     clean = sanitize_error_message(exc, strip_urls=True)
     return clean or say("{label}沒有回應")
+
+
+def explain_service_error(exc: BaseException, *, kind: Literal["voice", "llm", "service"] = "service") -> str:
+    """The same, and what to look at. For the pages where an address is entered; a watch has no room for it."""
+    said, advice = format_service_error(exc, kind=kind), connection_advice(exc)
+    return tr("{said}。{advice}", said=said, advice=advice) if advice else said
 
 
 @dataclass
@@ -215,7 +233,7 @@ def apply_ja_name_phonetics(text: str) -> str:
 
 def _clean_for_tts(text: str) -> str:
     cleaned = strip_rp_artifacts(text)
-    cleaned = strip_urls_for_speech(cleaned)
+    cleaned = without_actions(strip_urls_for_speech(cleaned))
     cleaned = cleaned.replace("||", " ").replace("｜｜", " ")
     cleaned = EMOJI_RE.sub("", cleaned).strip()
     if not SPEAKABLE_RE.search(cleaned):
@@ -662,6 +680,8 @@ class VoiceService:
         *,
         profile: CharacterProfile | None = None,
     ) -> None:
+        """`prev_status` counts until something was told. After a change of the settings or of the character it is empty: how it
+        was before can no longer be asked, and an open page may show something else (C-74)."""
         curr_status = self.status_dict(profile)
         compare_prev = self._last_emitted_status if self._last_emitted_status is not None else prev_status
         if curr_status == compare_prev:
@@ -774,7 +794,6 @@ class VoiceService:
 
     async def on_config_changed(self) -> None:
         """Reconcile offline cache after voice or model config edits without leaving stale URLs cached."""
-        prev_status = self._last_emitted_status or self.status_dict()
         active_urls: set[tuple[str, str]] = set()
         shared_cfg = self.resolve_shared_config()
         for role in ("asr", "tts"):
@@ -793,14 +812,11 @@ class VoiceService:
                 self._offline_endpoints.pop(key, None)
         if not self._offline_endpoints:
             self._stop_probe_loop()
-        await self._emit_status_if_changed(prev_status)
+        await self._emit_status_if_changed({})
 
     async def sync_status_for_active_profile(self) -> None:
         """Broadcast updated `voice_service_status` if switching character changed the active voice status."""
-        if self._last_emitted_status is None and not self._offline_endpoints:
-            return
-        prev_status = self._last_emitted_status or self.status_dict()
-        await self._emit_status_if_changed(prev_status)
+        await self._emit_status_if_changed({})
 
     @staticmethod
     def _build_backup_synthesis_context(
@@ -815,6 +831,9 @@ class VoiceService:
             if vp is not None
             else ""
         )
+        # The recording of her voice was for the main service, and nobody has asked for it to go to another one (C-62)
+        mode = "voice_design" if ctx.tts_mode == "voice_clone" else ctx.tts_mode
+        ctx = replace(ctx, tts_mode=mode, ref_audio_b64=None, ref_audio_filename="", ref_text="")
         if backup_cfg.provider == "openai_audio":
             return replace(ctx, openai_voice=backup_voice)
         if backup_voice:
@@ -824,9 +843,7 @@ class VoiceService:
                 openai_voice=backup_voice,
                 preset_voice=backup_voice,
             )
-        # The recording of her voice was for the main service. The other one gets it only when it is the same (C-62).
-        mode = "voice_design" if ctx.tts_mode == "voice_clone" else ctx.tts_mode
-        return replace(ctx, openai_voice="", tts_mode=mode, ref_audio_b64=None, ref_audio_filename="", ref_text="")
+        return replace(ctx, openai_voice="")
 
     # ---- Core ASR & TTS operations ----
 
@@ -1115,13 +1132,6 @@ class VoiceService:
                         ctx.ref_audio_b64 = _synthetic_ref_wav_b64()
                         ctx.ref_audio_filename = "probe_ref.wav"
                         ctx.ref_text = "你好"
-                elif (
-                    eff_cfg.provider in ("vllm_omni", "sglang_omni")
-                    and (eff_cfg.tts_custom_voice_model or "").strip()
-                    and not (eff_cfg.tts_base_model or "").strip()
-                    and not (eff_cfg.tts_design_model or "").strip()
-                ):
-                    ctx.tts_mode = "preset"
             return await provider.synthesize(client, eff_cfg, ctx)
 
         here = prof.language_mode if prof is not None and prof.id else ""
@@ -1143,7 +1153,7 @@ class VoiceService:
                 raise RuntimeError(tr("TTS 回傳空白音訊"))
         except Exception as exc:
             tts_ms = round((time.perf_counter() - t_tts) * 1000.0, 1)
-            err_msg = format_service_error(exc, kind="voice")
+            err_msg = explain_service_error(exc, kind="voice")
             return {
                 "ok": False,
                 "stage": "tts",
@@ -1173,7 +1183,7 @@ class VoiceService:
                 raise RuntimeError(tr("ASR 回傳空白辨識結果"))
         except Exception as exc:
             asr_ms = round((time.perf_counter() - t_asr) * 1000.0, 1)
-            err_msg = format_service_error(exc, kind="voice")
+            err_msg = explain_service_error(exc, kind="voice")
             return {
                 "ok": False,
                 "stage": "asr",
@@ -1284,6 +1294,7 @@ __all__ = [
     "_detect_tts_language",
     "apply_ja_name_phonetics",
     "decode_openai_audio_response",
+    "explain_service_error",
     "format_service_error",
     "get_voice_provider",
     "is_voice_failover_error",

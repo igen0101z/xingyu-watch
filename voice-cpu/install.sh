@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the WatchBot CPU voice service (Kokoro + SenseVoice) on Debian, Ubuntu or a Proxmox VE LXC.
+# Installs the XingYu CPU voice service (Kokoro + SenseVoice) on Debian, Ubuntu or a Proxmox VE LXC.
 # Everything stays in this folder. It never touches gateway/.venv or gateway/data/.
 set -euo pipefail
 
@@ -44,7 +44,7 @@ done
 is_root() { [ "$(id -u)" -eq 0 ]; }
 
 echo "====================================================="
-echo "  WatchBot speech service for the CPU (voice-cpu)"
+echo "  XingYu speech service for the CPU (voice-cpu)"
 echo "====================================================="
 echo ""
 echo "Components (Kokoro precision: ${VARIANT}):"
@@ -172,7 +172,7 @@ set_env VOICE_CPU_MODELS_DIR "${SCRIPT_DIR}/models"
 if [ "${SETUP_SYSTEMD}" -eq 1 ] && command -v systemctl >/dev/null 2>&1 && is_root; then
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT
 [Unit]
-Description=WatchBot CPU voice service (Kokoro + SenseVoice)
+Description=XingYu CPU voice service (Kokoro + SenseVoice)
 After=network-online.target
 Wants=network-online.target
 

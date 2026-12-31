@@ -14,7 +14,7 @@ import httpx
 from .config import GatewaySettings
 from .lang import tr
 from .model_profiles import is_local_endpoint
-from .storage import sanitize_error_message, what_failed
+from .storage import what_failed
 
 try:
     import numpy as _np
@@ -359,6 +359,8 @@ class EmbeddingClient:
                 "latency_ms": dt,
             }
         except Exception as exc:
+            from .voice_service import explain_service_error
+
             dt = round((time.perf_counter() - t0) * 1000.0, 1)
             return {
                 "ok": False,
@@ -366,5 +368,5 @@ class EmbeddingClient:
                 "model": s.memory_embedding_model,
                 "model_key": model_key,
                 "latency_ms": dt,
-                "error": sanitize_error_message(exc, strip_urls=True),
+                "error": explain_service_error(exc),
             }

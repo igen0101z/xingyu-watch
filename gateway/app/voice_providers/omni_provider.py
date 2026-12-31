@@ -41,6 +41,20 @@ class OmniVoiceProvider(VoiceProvider):
         streaming=False,
     )
 
+    @staticmethod
+    def _source(cfg: VoiceServiceConfig, ctx: VoiceSynthesisContext) -> str:
+        """Each server runs one model, so usually only one of the three is filled in. A voice that was made for another
+        one is spoken by the model that is there: the characters that come with the app are all described in words, and
+        would be silent on a server that has only the built-in voices."""
+        copied = bool(ctx.ref_audio_b64 and ctx.ref_text)
+        wanted = ctx.tts_mode if copied or ctx.tts_mode != "voice_clone" else "voice_design"
+        here = {
+            "voice_design": (cfg.tts_design_model or "").strip(),
+            "preset": (cfg.tts_custom_voice_model or "").strip(),
+            "voice_clone": (cfg.tts_base_model or "").strip() if copied else "",
+        }
+        return wanted if here.get(wanted) else next((source for source, model in here.items() if model), wanted)
+
     async def synthesize(
         self,
         client: httpx.AsyncClient,
@@ -49,9 +63,12 @@ class OmniVoiceProvider(VoiceProvider):
     ) -> bytes:
         tts_base, headers = self.resolve_tts_endpoint(cfg)
         url = f"{tts_base}/audio/speech"
+        source = self._source(cfg, ctx)
+        if source != ctx.tts_mode:
+            logger.info("Voice '%s' is set to %s; %s speaks it as %s.", ctx.voice_id, ctx.tts_mode, self.label, source)
 
         # 0) Built-in preset speaker (`task_type: "CustomVoice"`, C-10)
-        if ctx.tts_mode == "preset":
+        if source == "preset":
             model = (cfg.tts_custom_voice_model or "").strip() or DEFAULT_OMNI_TTS_CUSTOM_VOICE_MODEL
             speaker = (ctx.preset_voice or "Serena").strip()
             payload: dict[str, Any] = {
@@ -76,35 +93,29 @@ class OmniVoiceProvider(VoiceProvider):
             return decode_openai_audio_response(resp.content, resp.headers.get("content-type", ""))
 
         # 1) Zero-shot voice cloning (`task_type: "Base"`)
-        if ctx.tts_mode == "voice_clone":
-            if ctx.ref_audio_b64 and ctx.ref_text:
-                model = (cfg.tts_base_model or "").strip() or DEFAULT_OMNI_TTS_BASE_MODEL
-                payload: dict[str, Any] = {
-                    "model": model,
-                    "input": ctx.tts_text,
-                    "task_type": "Base",
-                    "ref_audio": build_ref_audio_data_uri(ctx.ref_audio_b64, ctx.ref_audio_filename),
-                    "ref_text": ctx.ref_text,
-                    "max_new_tokens": ctx.safe_max_tokens,
-                    "response_format": "wav",
-                }
-                if ctx.language:
-                    payload["language"] = ctx.language
-                resp = await client.post(
-                    url,
-                    headers={**headers, "Content-Type": "application/json"},
-                    json=payload,
-                    timeout=httpx.Timeout(60.0, connect=_base.VOICE_CONNECT_TIMEOUT_SEC),
-                )
-                if resp.status_code != 200:
-                    logger.warning("%s Base clone error (%s)", self.label, resp.status_code)
-                resp.raise_for_status()
-                return decode_openai_audio_response(resp.content, resp.headers.get("content-type", ""))
-            logger.info(
-                "Voice '%s' is set to voice_clone but missing ref_audio or ref_text; falling back to VoiceDesign on %s.",
-                ctx.voice_id,
-                self.label,
+        if source == "voice_clone":
+            model = (cfg.tts_base_model or "").strip() or DEFAULT_OMNI_TTS_BASE_MODEL
+            payload: dict[str, Any] = {
+                "model": model,
+                "input": ctx.tts_text,
+                "task_type": "Base",
+                "ref_audio": build_ref_audio_data_uri(ctx.ref_audio_b64, ctx.ref_audio_filename),
+                "ref_text": ctx.ref_text,
+                "max_new_tokens": ctx.safe_max_tokens,
+                "response_format": "wav",
+            }
+            if ctx.language:
+                payload["language"] = ctx.language
+            resp = await client.post(
+                url,
+                headers={**headers, "Content-Type": "application/json"},
+                json=payload,
+                timeout=httpx.Timeout(60.0, connect=_base.VOICE_CONNECT_TIMEOUT_SEC),
             )
+            if resp.status_code != 200:
+                logger.warning("%s Base clone error (%s)", self.label, resp.status_code)
+            resp.raise_for_status()
+            return decode_openai_audio_response(resp.content, resp.headers.get("content-type", ""))
 
         # 2) Natural-language VoiceDesign (`task_type: "VoiceDesign"`)
         model = (cfg.tts_design_model or "").strip() or DEFAULT_OMNI_TTS_DESIGN_MODEL

@@ -666,6 +666,13 @@ class AppContext:
                 ended = await s.end_turn(for_good=for_good) or ended
         return ended
 
+    async def stop_voices(self) -> None:
+        """For the next question: speech is sent faster than it is spoken, so the last answer can be finished here and
+        still be heard at the watch or at the computer."""
+        for s in list(self.sessions):
+            if not isinstance(s, ApiTurn) and self.is_playing(s.ws):
+                await s.callbacks.on_clear_audio()
+
     # ---------------- what belongs to one character ----------------
 
     def belongings(self, profile_id: str) -> dict[str, Any]:

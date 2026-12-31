@@ -73,7 +73,13 @@ flowchart LR
 
 ## 安裝
 
-需要一台能執行 Docker 的電腦、NAS 或小主機，和一個對話模型（雲端服務的 API Key，或自己架設的本機模型）。Gateway 不需要顯示卡，語音和手錶都是選用的。
+需要一台電腦、NAS 或小主機，和一個對話模型（雲端服務的 API Key，或自己架設的本機模型）。Gateway 不需要顯示卡，語音和手錶都是選用的。
+
+| 裝在哪裡 | 建議的方式 |
+|---|---|
+| NAS、小主機、Mac，或想加裝不需要顯示卡的語音 | Docker，步驟如下 |
+| Windows 電腦，使用文字聊天或雲端的語音 | [Windows 安裝程式](docs/INSTALL.zh-TW.md#windows)，不需要 Docker 和 Python |
+| Debian、Ubuntu | Docker，或[安裝成系統服務](docs/INSTALL.zh-TW.md#debianubuntu) |
 
 ```bash
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -90,7 +96,6 @@ docker compose logs watchbot-gateway
 |---|---|
 | [加上語音](docs/INSTALL.zh-TW.md#語音) | 沒有顯示卡也能使用 |
 | [連接手錶](docs/INSTALL.zh-TW.md#手錶) | 圓形的 Wear OS 手錶，目前只在 Galaxy Watch 8 上試過 |
-| [不使用 Docker](docs/INSTALL.zh-TW.md#不使用-docker) | Debian、Ubuntu、Windows |
 | [從外面連線、忘記金鑰](docs/INSTALL.zh-TW.md#存取金鑰和安全性) | HTTPS、VPN、重新產生金鑰 |
 
 ## 隱私

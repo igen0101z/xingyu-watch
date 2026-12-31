@@ -24,6 +24,7 @@ from .base import (
     StreamingThinkFilter,
     infer_emotion_from_text,
     last_end,
+    only_actions,
     strip_rp_artifacts,
 )
 
@@ -247,7 +248,11 @@ class ReplyPipeline:
                         self._logger.warning("%s TTS failed: %s", self._engine_label, what_failed(exc))
                         self._tts_errors.append(format_service_error(exc, kind="voice"))
                         continue
-                    if not pcm_data or item_gen != self._tts_gen:
+                    if item_gen != self._tts_gen:
+                        continue
+                    if not pcm_data:
+                        if self._audio_started and self._callbacks.on_audio_cue is not None and only_actions(tts_sent):
+                            await self._callbacks.on_audio_cue(cue_sub)  # the watch shows what comes with a cue
                         continue
                     if not self._audio_started:
                         self._audio_started = True

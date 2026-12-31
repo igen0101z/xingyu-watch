@@ -88,6 +88,82 @@ def test_when_the_repository_is_gone_it_goes_on_without(fresh, source, open_page
     expect(page.get_by_placeholder("輸入訊息")).to_be_visible()
 
 
+def offered(page):
+    """What the drawing page says while there is no drawing, and its button."""
+    frame = page.frame_locator("iframe")
+    return frame, frame.locator("#emptyWhy"), frame.locator("#btnGetDrawings")
+
+
+def begin_without_drawings(page) -> None:
+    page.get_by_role("button", name="略過").click()
+    cards(page).filter(has_text="霜月").click()
+    expect(page.locator(".advice")).to_contain_text("選擇模型")
+    page.evaluate("location.hash = '#rig'")
+
+
+def test_the_drawing_page_offers_them_and_tries_again(fresh, source, open_page) -> None:
+    """C-81: after "Skip", the download was only in the dialog that adds another character."""
+    source.status = 404
+    page = open_page(fresh, "home")
+    begin_without_drawings(page)
+    _, why, button = offered(page)
+    expect(why).to_have_text("可下載內建角色的立繪，或自行新增。")
+    button.click()
+    expect(page.locator(".licence")).to_contain_text("CC BY-NC-SA 4.0")
+    page.get_by_role("button", name="略過").click()
+    expect(page.locator(".licence")).to_have_count(0)
+    assert source.asked == 0
+    button.click()
+    page.get_by_role("button", name="同意並下載").click()
+    expect(why).to_have_text("目前無法下載立繪")
+    expect(button).to_have_text("重試")
+    asked = source.asked
+    button.click()  # the licence was agreed to a moment ago
+    for _ in range(100):
+        if source.asked > asked:
+            break
+        page.wait_for_timeout(100)
+    assert source.asked == asked + 1 and page.locator(".licence").count() == 0
+
+
+@with_drawings
+def test_the_drawing_page_shows_hers_when_they_come(fresh, source, open_page) -> None:
+    source.go.clear()
+    page = open_page(fresh, "home")
+    begin_without_drawings(page)
+    frame, why, button = offered(page)
+    button.click()
+    page.get_by_role("button", name="同意並下載").click()
+    expect(why).to_contain_text("正在下載立繪…")
+    expect(button).to_be_hidden()
+    source.go.set()
+    expect(frame.locator("#emptyOverlay")).to_be_hidden(timeout=20_000)
+    expect(frame.locator("#rigCharTabs")).to_contain_text("霜月")  # not just the first of them
+
+
+def test_the_drawing_page_offers_nothing_where_nothing_can_be_downloaded(fresh, open_page) -> None:
+    page = open_page(fresh, "home")
+    begin_without_drawings(page)
+    frame, why, button = offered(page)
+    expect(button).to_be_visible()
+    page.evaluate("document.querySelector('iframe').contentWindow.postMessage({ type: 'drawings', state: 'none', percent: 0 }, location.origin)")
+    expect(why).to_have_text("請點選左上角的「新增立繪」。")
+    expect(button).to_be_hidden()
+
+
+def test_it_says_where_the_layers_come_from(server, open_page) -> None:
+    page = open_page(server, "rig")
+    frame = page.frame_locator("iframe")
+    again = frame.locator("#againWhy")
+    expect(again).to_have_text("將 See-through 的 .psd 拖曳至此以取代現有圖層")
+    expect(again.get_by_role("link", name="See-through")).to_have_attribute("href", "https://github.com/shitagaki-lab/see-through")
+    frame.locator("#rigCharTabs button").first.click()
+    frame.get_by_role("button", name="新增立繪").click()
+    new = frame.locator("dialog .drop-zone p").first
+    expect(new).to_have_text("將 See-through 的 .psd 拖曳至此")
+    expect(new.get_by_role("link", name="See-through")).to_have_attribute("target", "_blank")
+
+
 def test_an_answer_that_comes_after_the_news_changes_nothing(fresh, source, open_page) -> None:
     """The download is over before the answer to the click arrives. That one still says it has begun, and nothing would come after it."""
     source.status, late = 404, []

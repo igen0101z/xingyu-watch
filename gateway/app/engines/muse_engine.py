@@ -36,6 +36,7 @@ from .base import (
     SentenceChunker,
     VoiceEngine,
     infer_emotion_from_text,
+    only_actions,
     strip_rp_artifacts,
 )
 from ..voice_service import VoiceService, format_service_error, voice_turn_scope
@@ -152,6 +153,8 @@ class MuseBridgeEngine(VoiceEngine):
                             tts_errors.append(format_service_error(exc, kind="voice"))
                             continue
                         if not pcm_data:
+                            if audio_started and callbacks.on_audio_cue is not None and only_actions(tts_sent):
+                                await callbacks.on_audio_cue(cue_sub)  # the watch shows what comes with a cue
                             continue
                         if not audio_started:
                             audio_started = True

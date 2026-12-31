@@ -6,6 +6,14 @@ const T = L.rig;
 const el = (tag, className = "", ...children) => { const e = document.createElement(tag); e.className = className; e.append(...children); return e; };
 
 // `show(id)` puts another one on the table.
+/** The program that cuts a picture into layers, with where to get it. Its name is the same in every language. */
+export function nameSeeThrough(line, text) {
+  const link = Object.assign(document.createElement("a"), { textContent: "See-through", href: "https://github.com/shitagaki-lab/see-through", target: "_blank", rel: "noopener noreferrer" });
+  const [before, after] = text.split(link.textContent);
+  line.replaceChildren(before, link, after);
+  return line;
+}
+
 export function createRigList({ slot, icon, show, toast }) {
   let rigs = {}, people = [], activeId = "", now = "", menu = null, removing = null;
 
@@ -135,7 +143,7 @@ export function createRigList({ slot, icon, show, toast }) {
   function create() {
     const { input, label } = nameField(""), files = Object.assign(el("input"), { type: "file", accept: ".psd,.png,image/png", multiple: true, hidden: true });
     let chosen = [];
-    const what = el("p", "", T.dropHere), choose = button("btn soft", "", T.choose);
+    const what = nameSeeThrough(el("p"), T.dropHere), choose = button("btn soft", "", T.choose);
     const zone = el("div", "drop-zone", drawn("download"), what, files, choose, el("span", "sub", T.files));
     const take = (list) => { chosen = [...list]; if (chosen.length) what.replaceChildren(el("b", "", chosen.length === 1 ? chosen[0].name : T.chosen(chosen.length))); };
     choose.addEventListener("click", () => files.click());
