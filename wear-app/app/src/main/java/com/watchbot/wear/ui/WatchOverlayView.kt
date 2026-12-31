@@ -30,7 +30,7 @@ import kotlin.math.min
  * What lies over the character on the main screen:
  * - Top stays 100% uncluttered: curved 10-o'clock date, 2-o'clock battery, hairline accent arc, clean clock
  * - Bottom: one round button to talk, see `TalkButton`
- * - Synced bottom subtitles & glowing active-voice bezel ring
+ * - Synced bottom subtitles. The ring while it listens, thinks or speaks is `StatusRing`
  */
 class WatchOverlayView @JvmOverloads constructor(
     context: Context,
@@ -45,11 +45,12 @@ class WatchOverlayView @JvmOverloads constructor(
 
     private var botStatus: BotStatus = BotStatus.OFFLINE
     private var connectionPrompt: ConnectionPrompt = ConnectionPrompt.NONE
+    var onStatus: (BotStatus) -> Unit = {}
     private var engineLabel: String = "oMLX"
-    private var profileId: String = "qianwen"
     private var profileBadge: String = "🌸"
-    private var profileThemeColorHex: String? = null
-    private var buttonColors = WatchConsoleTheme.paletteFor(null)
+    private var themeColor: Int = Color.parseColor(WatchConsoleTheme.DEFAULT_THEME)
+    var buttonColors = WatchConsoleTheme.paletteFor(WatchConsoleTheme.DEFAULT_THEME)
+        private set
     private val talkButton = TalkButton(context)
     private var batteryPercent: Int = 100
     private var subtitle: String = ""
@@ -141,6 +142,7 @@ class WatchOverlayView @JvmOverloads constructor(
 
     fun setStatus(status: BotStatus, engine: String? = null) {
         botStatus = status
+        onStatus(status)
         if (status != BotStatus.OFFLINE) {
             connectionPrompt = ConnectionPrompt.NONE
         }
@@ -163,22 +165,17 @@ class WatchOverlayView @JvmOverloads constructor(
     }
 
     fun setProfile(
-        name: String,
         badge: String,
         engine: String? = null,
-        id: String? = null,
         themeColorHex: String? = null,
     ) {
-        if (!id.isNullOrBlank()) {
-            profileId = id
-        } else if (name.contains("哈基米")) {
-            profileId = "gemini"
-        } else if (name.contains("千問")) {
-            profileId = "qianwen"
-        }
         if (badge.isNotBlank()) profileBadge = badge
         if (!themeColorHex.isNullOrBlank()) {
-            profileThemeColorHex = themeColorHex
+            themeColor = try {
+                Color.parseColor(themeColorHex.trim())
+            } catch (_: Throwable) {
+                Color.parseColor(WatchConsoleTheme.DEFAULT_THEME)
+            }
             buttonColors = WatchConsoleTheme.paletteFor(themeColorHex)
         }
         if (!engine.isNullOrBlank()) {
@@ -268,7 +265,7 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawText(line, cx, middle(top + tall * (if (two) 0.66f else 0.5f)), badgeTextPaint)
         if (!two) return
         badgeTextPaint.textSize = headSize
-        badgeTextPaint.color = accent
+        badgeTextPaint.color = buttonColors.acc // light enough on the dark badge, however dark her colour is
         canvas.drawText(telemetryBadgeHeading, cx, middle(top + tall * 0.27f), badgeTextPaint)
     }
 
@@ -357,35 +354,7 @@ class WatchOverlayView @JvmOverloads constructor(
         val cy = h * 0.5f
         val r = min(w, h) * 0.5f
 
-        val isGemini = profileId.equals("gemini", ignoreCase = true)
-        val isQianwen = profileId.equals("qianwen", ignoreCase = true)
-        val (themeAccent, themeStar) = when {
-            isQianwen -> Pair(
-                Color.rgb(125, 211, 252),
-                Color.rgb(253, 224, 155),
-            )
-            isGemini -> Pair(
-                Color.rgb(192, 132, 252),
-                Color.rgb(233, 213, 255),
-            )
-            else -> {
-                val base = try {
-                    Color.parseColor(profileThemeColorHex ?: "#06b6d4")
-                } catch (_: Throwable) {
-                    Color.rgb(6, 182, 212)
-                }
-                val br = (Color.red(base) + (255 - Color.red(base)) * 0.34f).toInt().coerceIn(0, 255)
-                val bg = (Color.green(base) + (255 - Color.green(base)) * 0.34f).toInt().coerceIn(0, 255)
-                val bb = (Color.blue(base) + (255 - Color.blue(base)) * 0.34f).toInt().coerceIn(0, 255)
-                val sr = (Color.red(base) + (255 - Color.red(base)) * 0.65f).toInt().coerceIn(0, 255)
-                val sg = (Color.green(base) + (255 - Color.green(base)) * 0.65f).toInt().coerceIn(0, 255)
-                val sb = (Color.blue(base) + (255 - Color.blue(base)) * 0.65f).toInt().coerceIn(0, 255)
-                Pair(
-                    Color.rgb(br, bg, bb),
-                    Color.rgb(sr, sg, sb),
-                )
-            }
-        }
+        val themeAccent = WatchConsoleTheme.lighter(themeColor, 0.34f)
 
         // 1. Light & tight top scrim so character's beret, bangs, and cat ears shine unobstructed
         scrimPaint.shader = LinearGradient(
@@ -397,7 +366,7 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawRect(0f, 0f, w, h * 0.24f, scrimPaint)
         scrimPaint.shader = null
 
-        // 2. Delicate top-center hairline theme arc (hidden while active status ring glows)
+        // 2. Delicate top-center hairline theme arc (hidden while `StatusRing` is there)
         if (botStatus == BotStatus.IDLE || botStatus == BotStatus.OFFLINE) {
             ringPaint.color = Color.argb(125, Color.red(themeAccent), Color.green(themeAccent), Color.blue(themeAccent))
             ringPaint.strokeWidth = r * 0.010f
@@ -422,11 +391,7 @@ class WatchOverlayView @JvmOverloads constructor(
             color = Color.argb(232, 226, 232, 240),
         )
 
-        val batteryColor = when {
-            batteryPercent <= 15 -> Color.rgb(252, 165, 165)
-            batteryPercent <= 25 -> Color.rgb(253, 186, 116)
-            else -> Color.argb(240, Color.red(themeStar), Color.green(themeStar), Color.blue(themeStar))
-        }
+        val batteryColor = WatchConsoleTheme.batteryColor(batteryPercent, WatchConsoleTheme.lighter(themeColor, 0.8f))
         drawCurvedBezelText(
             canvas = canvas,
             text = "${batteryPercent}%",
@@ -482,19 +447,6 @@ class WatchOverlayView @JvmOverloads constructor(
             }
         } else {
             talkButton.draw(canvas, cx, h, r, botStatus, isMediaMuted(), buttonColors)
-        }
-
-        // 7. Glowing outer bezel status ring during active voice states
-        if (botStatus == BotStatus.LISTENING || botStatus == BotStatus.THINKING || botStatus == BotStatus.SPEAKING) {
-            ringPaint.color = when (botStatus) {
-                BotStatus.LISTENING -> Color.rgb(56, 189, 248)
-                BotStatus.THINKING -> Color.rgb(167, 139, 250)
-                else -> Color.rgb(244, 114, 182)
-            }
-            ringPaint.strokeWidth = r * 0.032f
-            val inset = ringPaint.strokeWidth * 0.5f + 2f
-            rect.set(inset, inset, w - inset, h - inset)
-            canvas.drawOval(rect, ringPaint)
         }
     }
 

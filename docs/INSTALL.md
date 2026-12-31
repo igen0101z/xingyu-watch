@@ -84,31 +84,46 @@ Then go to **Settings → Speech**, choose **The Gateway’s host (CPU)**, selec
 
 ## Watch
 
-You need a **round** Wear OS watch with Wear OS 3 (API 30) or later. It has only been tested on a Galaxy Watch 8 (Wear OS 6) so far.
+You need a **round** Wear OS watch with Wear OS 3 (API 30) or later. So far it has been tested on a Galaxy Watch 8, and in emulators with Wear OS 3, 4 and 6.
 
-Prebuilt APKs are not available yet, so you need to build the app yourself. Install [Android Studio](https://developer.android.com/studio) first (JDK 17 or later, Android SDK 36).
-
-1. On the watch, go to **Settings → About watch → Software information** and tap **Software version** 7 times. Then turn on **ADB debugging** and **Wireless debugging** in **Developer options**.
-2. Build and install the app from the `xingyu-watch` folder.
-
-   Windows:
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <watch IP:pairing port> -PairCode <pairing code> -WatchAddress <watch IP:connection port>
-   ```
-
-   macOS, Linux (set `JAVA_HOME` and `ANDROID_HOME` first; `adb` is in the `platform-tools` folder of the Android SDK):
+1. Download `xingyu-watch.apk` from the [latest release](https://github.com/igen0101z/xingyu-watch/releases/latest), and [adb](https://developer.android.com/tools/releases/platform-tools) (Android SDK Platform-Tools). Unzip adb and put the APK in the same folder.
+2. On the watch, go to **Settings → About watch → Software information** and tap **Software version** 7 times. Then turn on **ADB debugging** and **Wireless debugging** in **Developer options**.
+3. Open a terminal in the folder with adb and install the app. The address, port and code for `adb pair` are under **Wireless debugging → Pair new device**; the address and port for `adb connect` are on the **Wireless debugging** page. Type `.\adb` instead of `adb` in Windows PowerShell, and `./adb` on macOS and Linux. On Wear OS 3, the watch may show **Debug over Wi-Fi** instead of **Wireless debugging**, without a code: skip `adb pair` and use the address shown there for `adb connect`.
 
    ```bash
-   cd wear-app
-   ./gradlew assembleDebug
    adb pair <watch IP:pairing port>
    adb connect <watch IP:connection port>
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb -s <watch IP:connection port> install -r xingyu-watch.apk
    ```
 
-3. In the console, go to **Settings → Watch & network** and select **Connect watch**.
-4. Open **XingYu** on the watch, choose **Pair** and enter the address shown in the console. Then type the 6-digit code from the watch into the console.
+4. In the console, go to **Settings → Watch & network** and select **Connect watch**.
+5. Open **XingYu** on the watch, choose **Pair** and enter the address shown in the console. Then type the 6-digit code from the watch into the console.
+
+You can turn off **Wireless debugging** afterwards.
+
+**From an Android phone, without adb**: download `xingyu-watch.apk` on the phone, do step 2, and install it with [Wear Installer 2](https://play.google.com/store/apps/details?id=org.freepoc.wearinstaller2) (**Custom APK**). Its [help page](https://freepoc.org/wear-installer-2-help-page/) shows how to connect it to the watch. Then continue with step 4. Wear Installer 2 is made by another developer.
+
+### Build the app yourself
+
+Only needed if you want to change the app. Install [Android Studio](https://developer.android.com/studio) first (JDK 17 or later, Android SDK 36), then use this instead of steps 1 and 3, from the `xingyu-watch` folder.
+
+Windows:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <watch IP:pairing port> -PairCode <pairing code> -WatchAddress <watch IP:connection port>
+```
+
+macOS, Linux (set `JAVA_HOME` and `ANDROID_HOME` first; `adb` is in the `platform-tools` folder of the Android SDK):
+
+```bash
+cd wear-app
+./gradlew assembleDebug
+adb pair <watch IP:pairing port>
+adb connect <watch IP:connection port>
+adb -s <watch IP:connection port> install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Your own build is signed with a different key than the release. To switch between them, uninstall the app from the watch first and pair it again.
 
 ### On the watch
 
@@ -140,9 +155,9 @@ Conversations, memories and settings are in `gateway/data/`. A key that you set 
 | Installed with | Run in the `xingyu-watch` folder |
 |---|---|
 | Docker | `git pull`, then `docker compose up -d --build` (with `voice-cpu`, add `--profile voice-cpu` before `up`) |
-| Debian, Ubuntu | `git pull`, then `bash gateway/deploy/install-lxc.sh` |
+| Debian, Ubuntu | `git pull`, then `bash gateway/deploy/install-lxc.sh` (with `voice-cpu`, also `systemctl restart watchbot-voice-cpu`) |
 | Windows | Close the Gateway, run `git pull`, then `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
-| Watch | After `git pull`, build and install the app again as in step 2 of [Watch](#watch). You do not need to pair it again |
+| Watch | Download the new `xingyu-watch.apk` and install it again as in step 3 of [Watch](#watch). You do not need to pair it with the console again. If you built the app yourself, build and install it again instead |
 
 ## Meta Muse (beta)
 

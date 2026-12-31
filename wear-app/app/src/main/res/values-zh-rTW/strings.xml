@@ -73,6 +73,10 @@
     <string name="pairing_how">請在控制台點選\n「連接手錶」並輸入位址</string>
     <string name="get_code">取得配對碼</string>
     <string name="get_code_again">重新取得</string>
+    <string name="next_number">下一格</string>
+    <string name="delete_number">刪除</string>
+    <string name="use_keyboard">鍵盤</string>
+    <string name="number_of_address">第 %1$d 格，共 4 格</string>
     <string name="connecting">正在連線…</string>
     <string name="enter_code_in_console">請在控制台輸入配對碼</string>
     <string name="pairing_time_left">剩餘 %1$d:%2$02d</string>

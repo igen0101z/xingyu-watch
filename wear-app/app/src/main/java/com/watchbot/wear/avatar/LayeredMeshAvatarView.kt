@@ -993,7 +993,7 @@ class LayeredMeshAvatarView @JvmOverloads constructor(
         if (w <= 0f || h <= 0f) return
 
         val t = (SystemClock.uptimeMillis() - startTimeMs) / 1000f
-        drawBackdrop(canvas, w, h, t)
+        drawBackdrop(canvas, w, h)
 
         val rig = loadedRig ?: return
         val breath = sin(t * 2.1f)
@@ -1134,7 +1134,7 @@ class LayeredMeshAvatarView @JvmOverloads constructor(
         return if (currentAvatarId.equals("gemini", ignoreCase = true)) Color.rgb(168, 85, 247) else Color.rgb(59, 130, 246)
     }
 
-    private fun drawBackdrop(canvas: Canvas, w: Float, h: Float, t: Float) {
+    private fun drawBackdrop(canvas: Canvas, w: Float, h: Float) {
         val accent = resolveAccentColor()
         if (bgShader == null || cachedBgW != width || cachedBgH != height ||
             cachedBgAvatar != currentAvatarId || cachedBgColor != accent
@@ -1172,31 +1172,6 @@ class LayeredMeshAvatarView @JvmOverloads constructor(
         paint.style = Paint.Style.FILL
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
-
-        val ringColor = when (botStatus) {
-            BotStatus.LISTENING -> {
-                Color.colorToHSV(accent, bgHsv)
-                bgHsv[1] = bgHsv[1].coerceIn(0.65f, 0.88f)
-                bgHsv[2] = 0.96f
-                Color.HSVToColor(bgHsv)
-            }
-            BotStatus.THINKING -> Color.rgb(168, 85, 247)
-            BotStatus.SPEAKING -> {
-                Color.colorToHSV(accent, bgHsv)
-                bgHsv[1] = (bgHsv[1] * 0.55f).coerceIn(0.38f, 0.62f)
-                bgHsv[2] = 0.98f
-                Color.HSVToColor(bgHsv)
-            }
-            else -> 0
-        }
-        if (ringColor != 0) {
-            val pulse = 0.55f + 0.45f * sin(t * 4.5f)
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = 6f
-            paint.color = Color.argb((70 + (pulse * 95).toInt()).coerceIn(0, 255), Color.red(ringColor), Color.green(ringColor), Color.blue(ringColor))
-            canvas.drawCircle(w * 0.5f, h * 0.5f, min(w, h) * 0.485f, paint)
-            paint.style = Paint.Style.FILL
-        }
     }
 
     private fun effectiveParallaxX(basePx: Float, role: String): Float {

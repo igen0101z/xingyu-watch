@@ -115,7 +115,7 @@ object SettingsDialog {
         fun dpF(v: Float): Float = v * density
 
         val activeItem = profiles.firstOrNull { it.id == currentProfileId } ?: profiles.firstOrNull()  // null: nobody is there
-        val palette = WatchConsoleTheme.paletteFor(activeItem?.themeColor ?: "#3b82f6")
+        val palette = WatchConsoleTheme.paletteFor(activeItem?.themeColor ?: WatchConsoleTheme.DEFAULT_THEME)
 
         // The system can close a dialog in several ways (a key, a gesture, a callback), and that differs between versions of
         // Wear OS and between watches. All of them end in `goBack` and mean the same: one page back. Only `close` closes.
@@ -641,13 +641,13 @@ object SettingsDialog {
                         pct <= 45 -> R.drawable.ic_lucide_volume_1
                         else -> R.drawable.ic_lucide_volume_2
                     }
-                    val iconTint = if (muted) WatchConsoleTheme.BAD else WatchConsoleTheme.TEXT_PRIMARY
+                    val iconTint = if (muted) WatchConsoleTheme.WARN else WatchConsoleTheme.TEXT_PRIMARY
                     val d = ContextCompat.getDrawable(context, iconRes)?.mutate()
                     d?.setTint(iconTint)
                     volIconView.setImageDrawable(d)
                     volLabelView.text = context.getString(if (muted) R.string.muted else R.string.volume)
                     volPctView.text = "$pct%"
-                    volPctView.setTextColor(if (muted) WatchConsoleTheme.BAD else WatchConsoleTheme.TEXT_SUB)
+                    volPctView.setTextColor(if (muted) WatchConsoleTheme.WARN else WatchConsoleTheme.TEXT_SUB)
                     volSlider.invalidate()
                 }
 
@@ -1031,6 +1031,7 @@ object SettingsDialog {
                     else -> numFmt.format(snap.steps)
                 }
                 batValView.text = if (snap.battery != null) "${snap.battery}%" else "--"
+                batValView.setTextColor(WatchConsoleTheme.batteryColor(snap.battery, WatchConsoleTheme.TEXT_SUB))
             }
 
             refreshTelemetry(telemetryProvider())

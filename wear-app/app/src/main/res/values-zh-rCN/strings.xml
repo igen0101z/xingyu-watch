@@ -73,6 +73,10 @@
     <string name="pairing_how">请在控制台点击\n“连接手表”并输入地址</string>
     <string name="get_code">获取配对码</string>
     <string name="get_code_again">重新获取</string>
+    <string name="next_number">下一格</string>
+    <string name="delete_number">删除</string>
+    <string name="use_keyboard">键盘</string>
+    <string name="number_of_address">第 %1$d 格，共 4 格</string>
     <string name="connecting">正在连接…</string>
     <string name="enter_code_in_console">请在控制台输入配对码</string>
     <string name="pairing_time_left">剩余 %1$d:%2$02d</string>

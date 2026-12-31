@@ -46,6 +46,8 @@ fi
 .venv/bin/python -m pip install --quiet -r requirements.txt
 
 mkdir -p "${GATEWAY_DIR}/data"
+# API keys, conversations and memories: not for the other users of this computer. A folder from another computer can refuse it.
+chmod 700 "${GATEWAY_DIR}/data" || echo "[XingYu] The permissions of ${GATEWAY_DIR}/data could not be changed. Other users of this computer may be able to read the API keys in it."
 
 # R9: On fresh headless LXC installs with no token configured yet, generate a 32-char
 # WATCHBOT_ACCESS_TOKEN into gateway/.env (chmod 600) so LAN/remote login works immediately.
@@ -55,11 +57,12 @@ if [ ! -f "${GATEWAY_DIR}/data/runtime_config.json" ]; then
   if [ ! -f "${ENV_FILE}" ] || ! grep -Eq '^\s*WATCHBOT_ACCESS_TOKEN\s*=\s*[^[:space:]#]+' "${ENV_FILE}"; then
     GENERATED_TOKEN="$("${GATEWAY_DIR}/.venv/bin/python" -c "import secrets; print(secrets.token_urlsafe(24))")"
     touch "${ENV_FILE}"
-    chmod 600 "${ENV_FILE}"
+    chmod 600 "${ENV_FILE}" || true
     echo "" >> "${ENV_FILE}"
     echo "WATCHBOT_ACCESS_TOKEN=${GENERATED_TOKEN}" >> "${ENV_FILE}"
   fi
 fi
+if [ -f "${ENV_FILE}" ]; then chmod 600 "${ENV_FILE}" || true; fi  # one that somebody made by hand can hold keys too
 
 cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<EOF
 [Unit]
@@ -76,6 +79,7 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=${GATEWAY_DIR}/.venv/bin/uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips=${FORWARDED_ALLOW_IPS}
 Restart=always
 RestartSec=3
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target

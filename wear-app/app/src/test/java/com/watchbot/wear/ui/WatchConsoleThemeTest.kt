@@ -48,6 +48,14 @@ class WatchConsoleThemeTest {
         }
     }
 
+    /** The heading of the badge on the main screen, which is 0C1222. Mixing a black colour with white gave 86 here. */
+    @Test
+    fun theAccentIsLightEnoughToReadHoweverDarkTheColourIs() {
+        for (hex in listOf("#000000", "#1e1b4b", "#3b0764", "#072ff2", "#3b82f6", "#ffffff")) {
+            assertTrue(hex, approxLuma(WatchConsoleTheme.paletteFor(hex).acc) > 160)
+        }
+    }
+
     @Test
     fun firstCharacterHandlesCjkAsciiAndEmpty() {
         assertEquals("千", WatchConsoleTheme.firstCharacterOf("千問"))
@@ -61,5 +69,29 @@ class WatchConsoleThemeTest {
         val g = (argb ushr 8) and 0xFF
         val b = argb and 0xFF
         return (r * 299 + g * 587 + b * 114) / 1000
+    }
+
+    @Test
+    fun theBatteryIsOnlyMarkedWhenItRunsLow() {
+        val usual = 0xFF123456.toInt()
+        for (percent in listOf(null, 100, 26)) assertEquals(usual, WatchConsoleTheme.batteryColor(percent, usual))
+        for (percent in listOf(25, 16)) assertEquals(WatchConsoleTheme.WARN, WatchConsoleTheme.batteryColor(percent, usual))
+        for (percent in listOf(15, 0)) assertEquals(WatchConsoleTheme.BAD, WatchConsoleTheme.batteryColor(percent, usual))
+    }
+
+    @Test
+    fun lighterGoesFromTheColourToWhite() {
+        assertEquals(0xFF3B82F6.toInt(), WatchConsoleTheme.lighter(0xFF3B82F6.toInt(), 0f))
+        assertEquals(0xFFFFFFFF.toInt(), WatchConsoleTheme.lighter(0xFF3B82F6.toInt(), 1f))
+        assertEquals(0xFF7F7F7F.toInt(), WatchConsoleTheme.lighter(0xFF000000.toInt(), 0.5f))
+    }
+
+    @Test
+    fun theRingStartsAndEndsABreathBright() {
+        assertEquals(1f, StatusRing.brightness(0f), 0.001f)
+        assertEquals(1f, StatusRing.brightness(1f), 0.001f)
+        val all = (0..100).map { StatusRing.brightness(it / 100f) }
+        assertEquals("dimmest in the middle", all.min(), StatusRing.brightness(0.5f), 0.001f)
+        assertTrue("never gone", all.min() > 0.25f)
     }
 }

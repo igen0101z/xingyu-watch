@@ -84,31 +84,46 @@ docker compose --profile voice-cpu up -d
 
 ## 手錶
 
-需要**圓形**的 Wear OS 手錶，最低 Wear OS 3（API 30）。目前只在 Galaxy Watch 8（Wear OS 6）上試過。
+需要**圓形**的 Wear OS 手錶，最低 Wear OS 3（API 30）。目前在 Galaxy Watch 8，以及 Wear OS 3、4、6 的模擬器上試過。
 
-目前沒有提供安裝檔，需要自己編譯。請先安裝 [Android Studio](https://developer.android.com/studio)（JDK 17 以上、Android SDK 36）。
-
-1. 在手錶的「設定 → 關於手錶 → 軟體資訊」連點「軟體版本」7 次，再到「開發人員選項」開啟「ADB 偵錯」和「無線偵錯」。
-2. 在 `xingyu-watch` 資料夾編譯並安裝。
-
-   Windows：
-
-   ```powershell
-   powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <手錶 IP:配對埠號> -PairCode <配對碼> -WatchAddress <手錶 IP:連線埠號>
-   ```
-
-   macOS、Linux（請先設定 `JAVA_HOME` 和 `ANDROID_HOME`；`adb` 在 Android SDK 的 `platform-tools` 資料夾）：
+1. 從[最新的 Release](https://github.com/igen0101z/xingyu-watch/releases/latest) 下載 `xingyu-watch.apk`，再下載 [adb](https://developer.android.com/tools/releases/platform-tools)（Android SDK Platform-Tools）。將 adb 解壓縮，並把 APK 放在同一個資料夾。
+2. 在手錶的「設定 → 關於手錶 → 軟體資訊」連點「軟體版本」7 次，再到「開發人員選項」開啟「ADB 偵錯」和「無線偵錯」。
+3. 在 adb 的資料夾開啟終端機並安裝。`adb pair` 的位址、埠號和配對碼在「無線偵錯 → 配對新裝置」，`adb connect` 的位址和埠號在「無線偵錯」的頁面。在 Windows PowerShell，`adb` 請改成 `.\adb`；在 macOS、Linux 請改成 `./adb`。Wear OS 3 的手錶顯示的可能是「Debug over Wi-Fi」（透過 Wi-Fi 偵錯），沒有配對碼：請略過 `adb pair`，直接用上面顯示的位址執行 `adb connect`。
 
    ```bash
-   cd wear-app
-   ./gradlew assembleDebug
    adb pair <手錶 IP:配對埠號>
    adb connect <手錶 IP:連線埠號>
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb -s <手錶 IP:連線埠號> install -r xingyu-watch.apk
    ```
 
-3. 在控制台的「設定 → 手錶與外網」點選「連接手錶」。
-4. 在手錶開啟「星語」，點選「開始配對」並輸入控制台顯示的位址，再把手錶上的 6 位數輸入到控制台。
+4. 在控制台的「設定 → 手錶與外網」點選「連接手錶」。
+5. 在手錶開啟「星語」，點選「開始配對」並輸入控制台顯示的位址，再把手錶上的 6 位數輸入到控制台。
+
+裝好之後，可以關閉「無線偵錯」。
+
+**用 Android 手機安裝，不用 adb**：在手機下載 `xingyu-watch.apk`，做完第 2 步，再用 [Wear Installer 2](https://play.google.com/store/apps/details?id=org.freepoc.wearinstaller2) 安裝（選「Custom APK」）。和手錶連線的方法請看它的[說明頁](https://freepoc.org/wear-installer-2-help-page/)，裝好後從第 4 步繼續。Wear Installer 2 是其他開發者的 App。
+
+### 自己編譯
+
+只有想修改手錶 App 時才需要。請先安裝 [Android Studio](https://developer.android.com/studio)（JDK 17 以上、Android SDK 36），再用下面的做法取代第 1 步和第 3 步，在 `xingyu-watch` 資料夾執行。
+
+Windows：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\deploy-watch.ps1 -PairAddress <手錶 IP:配對埠號> -PairCode <配對碼> -WatchAddress <手錶 IP:連線埠號>
+```
+
+macOS、Linux（請先設定 `JAVA_HOME` 和 `ANDROID_HOME`；`adb` 在 Android SDK 的 `platform-tools` 資料夾）：
+
+```bash
+cd wear-app
+./gradlew assembleDebug
+adb pair <手錶 IP:配對埠號>
+adb connect <手錶 IP:連線埠號>
+adb -s <手錶 IP:連線埠號> install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+自己編譯的和 Release 的簽章不同。要換成另一種時，請先從手錶移除 App，並重新配對。
 
 ### 手錶上的操作
 
@@ -140,9 +155,9 @@ docker compose --profile voice-cpu up -d
 | 安裝方式 | 在 `xingyu-watch` 資料夾執行 |
 |---|---|
 | Docker | `git pull`，再執行 `docker compose up -d --build`（有加裝 `voice-cpu` 時，在 `up` 前面加上 `--profile voice-cpu`） |
-| Debian、Ubuntu | `git pull`，再執行 `bash gateway/deploy/install-lxc.sh` |
+| Debian、Ubuntu | `git pull`，再執行 `bash gateway/deploy/install-lxc.sh`（有加裝 `voice-cpu` 時，再執行 `systemctl restart watchbot-voice-cpu`） |
 | Windows | 關閉 Gateway，執行 `git pull`，再執行 `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
-| 手錶 | `git pull` 之後，照[手錶](#手錶)的第 2 步重新編譯並安裝。已經配對過，不用再配對 |
+| 手錶 | 下載新的 `xingyu-watch.apk`，照[手錶](#手錶)的第 3 步重新安裝。不用和控制台重新配對。自己編譯的請重新編譯並安裝 |
 
 ## Meta Muse（Beta）
 

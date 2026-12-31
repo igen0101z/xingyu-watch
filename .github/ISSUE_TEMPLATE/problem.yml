@@ -1,0 +1,59 @@
+name: Report a problem / 回報問題
+description: Something does not work as it should. / 有功能無法正常使用。
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        English and Chinese are both fine. Please remove access keys, API keys, addresses and private conversations first.
+        可以用中文或英文。請先移除存取金鑰、API Key、位址和私人的對話。
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened? / 發生了什麼事？
+      description: What did you do, what did you expect, and what did you get? Screenshots help. / 做了什麼、原本以為會怎樣、實際上怎樣？有截圖更好。
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where? / 哪個部分？
+      options:
+        - Installation / 安裝
+        - Web console / 網頁控制台
+        - Watch app / 手錶 App
+        - Speech / 語音
+        - Models and tools / 模型和工具
+        - Something else / 其他
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: How is the Gateway installed? / Gateway 怎麼安裝的？
+      options:
+        - Docker
+        - Windows
+        - Debian, Ubuntu
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version / 版本
+      description: The release, or the result of `git log -1 --format=%h` in the `xingyu-watch` folder. / Release 的版本，或在 `xingyu-watch` 資料夾執行 `git log -1 --format=%h` 的結果。
+      placeholder: 0.9.0
+    validations:
+      required: true
+  - type: input
+    id: watch
+    attributes:
+      label: Watch and Wear OS version / 手錶型號和 Wear OS 版本
+      description: Leave empty if you do not use a watch. / 沒有使用手錶時請留空。
+      placeholder: Galaxy Watch 8, Wear OS 6
+  - type: textarea
+    id: log
+    attributes:
+      label: Log / 紀錄
+      description: "Optional. The log of a new Docker installation contains the access key: please remove it. Docker: `docker compose logs watchbot-gateway --tail 50`. Debian, Ubuntu: `journalctl -u watchbot -n 50`. Windows: the window of the Gateway. / 選填。新安裝的 Docker 紀錄裡有存取金鑰，請先移除。"
+      render: text

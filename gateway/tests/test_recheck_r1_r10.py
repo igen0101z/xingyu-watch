@@ -374,6 +374,9 @@ def test_r3_r9_r10_static_wear_and_install_checks() -> None:
     lxc_sh = (GATEWAY_DIR / "deploy/install-lxc.sh").read_text(encoding="utf-8")
     assert "WATCHBOT_ACCESS_TOKEN=" in lxc_sh
     assert "chmod 600" in lxc_sh
+    made, closed = 'mkdir -p "${GATEWAY_DIR}/data"\n', 'chmod 700 "${GATEWAY_DIR}/data"'
+    assert made in lxc_sh and lxc_sh.index(made) < lxc_sh.index(closed) < lxc_sh.index("systemctl restart"), "the keys saved in the console are for root only"
+    assert closed + " ||" in lxc_sh, "a mounted folder can refuse it, and the installation goes on"
 
     readme = guides()
     assert "WATCHBOT_ACCESS_TOKEN" in readme

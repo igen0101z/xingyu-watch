@@ -4,7 +4,7 @@
 
 <p align="center">A little AI voice assistant for your watch</p>
 
-<p align="center"><sub>First release in the works 🌱</sub></p>
+<p align="center"><sub>In beta 🌱 Found a problem? <a href="https://github.com/igen0101z/xingyu-watch/issues">Let me know</a></sub></p>
 
 <p align="center"><b>English</b> · <a href="README.zh-TW.md">中文</a></p>
 
@@ -95,7 +95,7 @@ docker compose logs watchbot-gateway
 | Next | |
 |---|---|
 | [Add speech](docs/INSTALL.md#speech) | Works without a graphics card too |
-| [Connect a watch](docs/INSTALL.md#watch) | A round Wear OS watch. Only tested on a Galaxy Watch 8 so far |
+| [Connect a watch](docs/INSTALL.md#watch) | A round watch with Wear OS 3 or later. Tested on a Galaxy Watch 8, and in emulators with Wear OS 3, 4 and 6 |
 | [Connect from outside, forgotten key](docs/INSTALL.md#access-key-and-security) | HTTPS, VPN, generating a new key |
 
 ## Privacy
@@ -130,7 +130,6 @@ pytest tests -q -n 4
 
 Where XingYu may go next, with no promises on timing.
 
-- Prebuilt APKs for the watch
 - Optional SearXNG, added the same way as `voice-cpu`
 - Group chats with several characters
 - A phone app that also works without a separate Gateway

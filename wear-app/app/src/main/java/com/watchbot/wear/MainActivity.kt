@@ -58,11 +58,14 @@ import com.watchbot.wear.ui.PickerLayoutMath
 import com.watchbot.wear.ui.SPOKEN_LANGUAGES
 import com.watchbot.wear.ui.spokenLanguage
 import com.watchbot.wear.ui.SettingsDialog
+import com.watchbot.wear.ui.StatusRing
+import com.watchbot.wear.ui.WatchConsoleTheme
 import com.watchbot.wear.ui.WatchOverlayView
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.sqrt
 
 class MainActivity : Activity(), GatewayListener, SensorEventListener {
@@ -87,6 +90,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
     private lateinit var rigSyncManager: RigSyncManager
     private lateinit var faceCacheManager: FaceCacheManager
     private lateinit var overlayView: WatchOverlayView
+    private lateinit var statusRing: StatusRing
     private lateinit var characterPickerView: CharacterPickerOverlayView
     private lateinit var gatewayClient: GatewayClient
     private lateinit var recorder: WatchAudioRecorder
@@ -101,7 +105,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
     private var currentProfileId: String = "qianwen"
     private var currentProfileName: String = ""
     private var currentProfileBadge: String = "🌸"
-    private var currentThemeColor: String = "#3b82f6"
+    private var currentThemeColor: String = WatchConsoleTheme.DEFAULT_THEME
     private var currentPurrStyle: String = "heartbeat"
     private var recordingDroppedAtMs: Long = 0L
     private var currentEngine: String = "omlx"
@@ -127,7 +131,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
     private var pairingOpen = false
     private var pickerBackCallback: Any? = null
     private var lastPickerBackMs = 0L
-    private var activePairingDialog: android.app.Dialog? = null
+    private var closePairing: (() -> Unit)? = null
     private var authRejected = false
     private var replacedByAnotherWatch = false
     private var isActivityStarted = false
@@ -227,8 +231,10 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         hybridAvatarHost = host
         avatarController = host
 
+        statusRing = StatusRing(this)
         overlayView = WatchOverlayView(this).apply {
             setPushToTalk(pushToTalkMode)
+            onStatus = statusRing::show
         }
 
         root.addView(
@@ -237,6 +243,11 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT,
             )
+        )
+
+        root.addView(
+            statusRing,
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
 
         characterPickerView = CharacterPickerOverlayView(this).apply {
@@ -414,7 +425,8 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (handlePickerBack()) return
-        super.onBackPressed()
+        // Android 11 (Wear OS 3) would end the app here, and she would stop in the middle of a sentence; later versions only leave it
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) moveTaskToBack(true) else super.onBackPressed()
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -469,8 +481,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         unregisterNetworkMonitor()
         recorder.stop()
         player.stop()
-        activePairingDialog?.dismiss()
-        activePairingDialog = null
+        closePairing?.invoke()
         gatewayClient.disconnect()
         rigSyncManager.shutdown()
         faceCacheManager.shutdown()
@@ -547,7 +558,8 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
     }
 
     private fun connectGateway() {
-        if (pairingOpen) return
+        // `isDestroyed`: the pairing page tells that it has closed after the activity that opened it is gone
+        if (pairingOpen || isDestroyed) return
         if (!hasConfiguredUrl()) {
             gatewayClient.disconnect()
             refreshConnectionPrompt()
@@ -600,7 +612,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                         name = o.optString("name", id),
                         badge = o.optString("badge", "✨"),
                         avatarId = avatarId,
-                        themeColor = o.optString("theme_color", "#3b82f6"),
+                        themeColor = o.optString("theme_color", WatchConsoleTheme.DEFAULT_THEME),
                         engine = o.optString("engine", "omlx"),
                         languageMode = o.optString("language_mode", "zh"),
                         purrStyle = o.optString("purr_style", "heartbeat"),
@@ -706,10 +718,13 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         // Pause background WebSocket reconnection while pairing is open (C-17)
         pairingOpen = true
         gatewayClient.disconnect()
-        activePairingDialog = PairingDialog.show(
+        // Coming from the settings she is already out of focus, and stays it
+        var behindSettings = if (standsStill) 1f else 0f
+        closePairing = PairingDialog.show(
             context = this,
             initialHost = defaultPairingHostHint(),
             deviceInfo = buildWatchDeviceInfo(),
+            colors = overlayView.buttonColors,
             onPaired = { enteredWsUrl, newToken, remoteUrl ->
                 savePairedConnection(enteredWsUrl, newToken, remoteUrl)
                 pairingOpen = false
@@ -719,8 +734,13 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 overlayView.showTransientMessage(getString(R.string.paired_and_connected), 2600L)
                 connectGateway()
             },
+            onFade = { amount ->
+                if (amount >= 1f) behindSettings = 0f
+                showBehindSettings(max(amount, behindSettings))
+            },
             onDismiss = {
-                activePairingDialog = null
+                closePairing = null
+                showBehindSettings(0f)
                 val wasPairing = pairingOpen
                 pairingOpen = false
                 refreshConnectionPrompt()
@@ -1223,10 +1243,8 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         avatarController.setThemeColor(item.themeColor)
         avatarController.setAvatarTheme(item.avatarId)
         overlayView.setProfile(
-            name = item.name,
             badge = item.badge,
             engine = item.engine,
-            id = item.id,
             themeColorHex = item.themeColor,
         )
         overlayView.showTransientMessage(getString(R.string.switched_to, item.name), 2200L)
@@ -1246,6 +1264,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         }
         overlayView.alpha = 1f - amount
         overlayView.visibility = if (standsStill) View.INVISIBLE else View.VISIBLE
+        statusRing.shown = 1f - amount
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val blur = 7.5f * resources.displayMetrics.density * amount
             characterStage.setRenderEffect(if (blur < 0.5f) null else RenderEffect.createBlurEffect(blur, blur, Shader.TileMode.CLAMP))
@@ -1326,10 +1345,10 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                     overlayView.showTransientMessage(getString(R.string.gateway_not_connected))
                 }
             },
-            onFade = { amount -> showBehindSettings(amount) },
+            onFade = { amount -> if (!pairingOpen) showBehindSettings(amount) },
             onDismiss = {
                 settingsOpen = false
-                showBehindSettings(0f)
+                if (!pairingOpen) showBehindSettings(0f)
                 overlayView.invalidate()
             },
         )
@@ -1645,10 +1664,8 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             avatarController.setThemeColor(themeColor)
             avatarController.setAvatarTheme(avatarId)
             overlayView.setProfile(
-                name = name,
                 badge = badge,
                 engine = currentEngine,
-                id = profileId,
                 themeColorHex = themeColor,
             )
             if (changed) {

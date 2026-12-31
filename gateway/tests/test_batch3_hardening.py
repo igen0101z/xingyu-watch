@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -38,7 +39,8 @@ def test_unified_app_version_across_endpoints_and_mcp() -> None:
     """#26: FastAPI app, /api/health (authed & unauthed), and MCP clientInfo share __version__."""
     app = main_mod.create_app()
     assert app.version == __version__
-    assert __version__ == "2.6.0"
+    watch = (GATEWAY_DIR.parent / "wear-app/app/build.gradle.kts").read_text(encoding="utf-8")
+    assert re.search(r'versionName = "([^"]+)"', watch)[1] == __version__, "the Gateway and the watch app are released together"
 
     client = TestClient(app)
     h1 = client.get("/api/health").json()

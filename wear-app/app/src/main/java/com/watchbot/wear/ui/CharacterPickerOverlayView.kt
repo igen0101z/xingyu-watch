@@ -15,11 +15,14 @@ import android.os.SystemClock
 import android.text.TextPaint
 import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
+import androidx.core.content.ContextCompat
+import com.watchbot.wear.R
 import com.watchbot.wear.avatar.FaceCacheManager
 import com.watchbot.wear.net.WatchProfileItem
 import kotlin.math.abs
@@ -28,9 +31,8 @@ import kotlin.math.min
 
 /**
  * Redesigned Wear OS quick pickers for long-press date & battery (A-M10):
- * - Language menu (long-press battery): full-name vertical pills ("中文", "日本語", ...),
- *   active row uses current character's OKLCH accent, others dark gray, >= 48 dp tall,
- *   centered when fitting and vertically scrollable when overflowing.
+ * - Language menu (long-press battery): full names ("中文", "日本語", ...) that look like the language page of the
+ *   settings, >= 48 dp tall, centered when fitting and vertically scrollable when overflowing.
  * - Character menu (long-press date): avatar honeycomb (2-3 alternating on round watches) or
  *   3-per-row grid (on square watches), >= 48 dp avatars using cached `face.webp` or accent-circle
  *   first-letter fallback, active character centered with accent ring, hovered/rotary name at top,
@@ -82,7 +84,7 @@ class CharacterPickerOverlayView @JvmOverloads constructor(
 
     // --- Language mode state ---
     private var languageOptions: List<SpokenLanguage> = emptyList()
-    private var languageAccentHex: String = "#3b82f6"
+    private var languageAccentHex: String = WatchConsoleTheme.DEFAULT_THEME
     private var languageLayout: PickerLayoutMath.LanguageLayout =
         PickerLayoutMath.LanguageLayout(emptyList(), 48f * density, 0f, 0f)
     private var onSelectLanguage: ((SpokenLanguage) -> Unit)? = null
@@ -107,10 +109,8 @@ class CharacterPickerOverlayView @JvmOverloads constructor(
     private val rowBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val rowTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-    }
+    private val rowTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val check = ContextCompat.getDrawable(context, R.drawable.ic_lucide_check)?.mutate()
     private val avatarBgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val avatarBmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val avatarLetterPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -523,14 +523,13 @@ class CharacterPickerOverlayView @JvmOverloads constructor(
 
         val palette = WatchConsoleTheme.paletteFor(languageAccentHex)
         val isRound = isRoundScreen()
-        val compact = min(w, h) / density < 205f
         val openScale = 0.92f + 0.08f * animProgress
 
         canvas.save()
         canvas.translate(swipeOffsetX, 0f)
         canvas.scale(openScale, openScale, w * 0.5f, h * 0.5f)
 
-        rowTextPaint.textSize = (if (compact) 16f else 17f) * density
+        rowTextPaint.textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 15.5f, resources.displayMetrics)
 
         for (i in languageLayout.rows.indices) {
             val row = languageLayout.rows[i]
@@ -550,37 +549,32 @@ class CharacterPickerOverlayView @JvmOverloads constructor(
             val halfW = row.width * 0.5f * rowScale
             val halfH = row.height * 0.5f * rowScale
             rowRect.set(cx - halfW, screenCenterY - halfH, cx + halfW, screenCenterY + halfH)
-            val cornerR = min(halfH, 24f * density)
+            val cornerR = 18f * density * rowScale
+            val alphaInt = (255 * rowAlpha).toInt()
 
-            val fillBase = when {
-                isActive -> palette.fill
-                isHovered -> WatchConsoleTheme.SURFACE_RAISE
-                else -> WatchConsoleTheme.SURFACE_FIELD
-            }
-            rowFillPaint.color = withAlpha(fillBase, (255 * rowAlpha).toInt())
+            rowFillPaint.color = withAlpha(if (isActive) palette.sel else WatchConsoleTheme.SURFACE_FIELD, alphaInt)
             canvas.drawRoundRect(rowRect, cornerR, cornerR, rowFillPaint)
-
-            if (isHovered) {
+            if (isHovered && !isActive) { // where the bezel is now; the one that is spoken is marked like in the settings
                 rowBorderPaint.strokeWidth = 2f * density
-                val strokeBase = if (isActive) Color.WHITE else palette.acc
-                rowBorderPaint.color = withAlpha(strokeBase, (235 * rowAlpha).toInt())
-                canvas.drawRoundRect(rowRect, cornerR, cornerR, rowBorderPaint)
-            } else if (!isActive) {
-                rowBorderPaint.strokeWidth = 1f * density
-                rowBorderPaint.color = withAlpha(WatchConsoleTheme.SURFACE_LINE, (180 * rowAlpha).toInt())
+                rowBorderPaint.color = withAlpha(palette.acc, (235 * rowAlpha).toInt())
                 canvas.drawRoundRect(rowRect, cornerR, cornerR, rowBorderPaint)
             }
 
-            rowTextPaint.typeface = Typeface.create(
-                "sans-serif-medium",
-                if (isActive || isHovered) Typeface.BOLD else Typeface.NORMAL,
-            )
-            val textBase = if (isActive) Color.WHITE else WatchConsoleTheme.TEXT_PRIMARY
-            rowTextPaint.color = withAlpha(textBase, (255 * rowAlpha).toInt())
-            val availTextW = (rowRect.width() - 24f * density).coerceAtLeast(24f * density)
-            val shown = TextUtils.ellipsize(opt.label, rowTextPaint, availTextW, TextUtils.TruncateAt.END).toString()
-            val baselineY = screenCenterY - (rowTextPaint.ascent() + rowTextPaint.descent()) * 0.5f
-            canvas.drawText(shown, cx, baselineY, rowTextPaint)
+            rowTextPaint.typeface = Typeface.create("sans-serif-medium", if (isActive) Typeface.BOLD else Typeface.NORMAL)
+            rowTextPaint.color = withAlpha(if (isActive) palette.onSel else WatchConsoleTheme.TEXT_PRIMARY, alphaInt)
+            val textLeft = rowRect.left + 16f * density
+            val checkSize = 18f * density
+            val textRight = rowRect.right - 12f * density - (if (isActive) checkSize + 4f * density else 0f)
+            val shown = TextUtils.ellipsize(opt.label, rowTextPaint, (textRight - textLeft).coerceAtLeast(24f * density), TextUtils.TruncateAt.END).toString()
+            canvas.drawText(shown, textLeft, screenCenterY - (rowTextPaint.ascent() + rowTextPaint.descent()) * 0.5f, rowTextPaint)
+            if (isActive) check?.let {
+                val right = (rowRect.right - 12f * density).toInt()
+                val top = (screenCenterY - checkSize * 0.5f).toInt()
+                it.setTint(palette.acc)
+                it.alpha = alphaInt.coerceIn(0, 255)
+                it.setBounds(right - checkSize.toInt(), top, right, top + checkSize.toInt())
+                it.draw(canvas)
+            }
         }
 
         canvas.restore()

@@ -73,6 +73,10 @@
     <string name="pairing_how">Choose “Connect watch” in the\nconsole and enter its address</string>
     <string name="get_code">Get code</string>
     <string name="get_code_again">Get a new code</string>
+    <string name="next_number">Next number</string>
+    <string name="delete_number">Delete</string>
+    <string name="use_keyboard">Keyboard</string>
+    <string name="number_of_address">Number %1$d of 4</string>
     <string name="connecting">Connecting…</string>
     <string name="enter_code_in_console">Enter this code in the console</string>
     <string name="pairing_time_left">%1$d:%2$02d left</string>

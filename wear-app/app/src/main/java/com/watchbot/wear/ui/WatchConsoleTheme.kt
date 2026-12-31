@@ -38,6 +38,9 @@ object WatchConsoleTheme {
     const val ON_BAD: Int = 0xFF1B0A09.toInt()
     const val WARN: Int = 0xFFF0C36A.toInt()
 
+    /** The colour of the character that is built in, for as long as nobody else is there. The Gateway says the same. */
+    const val DEFAULT_THEME: String = "#3b82f6"
+
     data class AccentHueChroma(val hueDeg: Double, val strengthK: Double)
 
     data class Palette(
@@ -118,6 +121,22 @@ object WatchConsoleTheme {
             fill = oklchToArgb(0.53, 0.158 * k, h),
             dim = oklchToArgb(0.42, 0.045 * k, h),
         )
+    }
+
+    /** [usual] until the battery runs low, the same on every page. */
+    fun batteryColor(percent: Int?, usual: Int): Int = when {
+        percent == null || percent > 25 -> usual
+        percent > 15 -> WARN
+        else -> BAD
+    }
+
+    /** [part] of the way from a colour to white, 0 to 1. */
+    fun lighter(color: Int, part: Float): Int {
+        fun mix(shift: Int): Int {
+            val v = (color shr shift) and 0xFF
+            return (v + (255 - v) * part).toInt().coerceIn(0, 255)
+        }
+        return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
     }
 
     fun firstCharacterOf(name: String?): String {

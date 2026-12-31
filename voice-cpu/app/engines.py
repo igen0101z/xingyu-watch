@@ -247,6 +247,9 @@ class _KokoroHolder:
             return self._kokoro.create(spoken, voice=voice, speed=speed, is_phonemes=True)
 
 
+NOBODY_SPOKE = "그"  # what SenseVoice hears in a quiet room, in noise and in a knock on the table: this one Korean syllable (C-68)
+
+
 class _SenseVoiceHolder:
     """Lazy thread-safe wrapper for `sherpa-onnx` SenseVoice int8 CPU ASR."""
 
@@ -293,6 +296,8 @@ class _SenseVoiceHolder:
             stream.accept_waveform(sr, data)  # converts other sample rates to 16 kHz itself
             self._recognizer.decode_stream(stream)
             text = (stream.result.text or "").strip()
+            if re.sub(r"\W", "", text) == NOBODY_SPOKE:
+                text = ""
             raw_lang = str(getattr(stream.result, "lang", "") or "")
             clean_lang = raw_lang.replace("<|", "").replace("|>", "").strip()
             return TranscriptionResult(text=text, language=clean_lang or language, duration_sec=round(duration, 3))

@@ -4,7 +4,7 @@
 
 <p align="center">手錶上的 AI 語音小助手</p>
 
-<p align="center"><sub>第一個正式版準備中 🌱</sub></p>
+<p align="center"><sub>Beta 測試中 🌱 遇到問題歡迎<a href="https://github.com/igen0101z/xingyu-watch/issues">回報</a></sub></p>
 
 <p align="center"><a href="README.md">English</a> · <b>中文</b></p>
 
@@ -95,7 +95,7 @@ docker compose logs watchbot-gateway
 | 接下來 | |
 |---|---|
 | [加上語音](docs/INSTALL.zh-TW.md#語音) | 沒有顯示卡也能使用 |
-| [連接手錶](docs/INSTALL.zh-TW.md#手錶) | 圓形的 Wear OS 手錶，目前只在 Galaxy Watch 8 上試過 |
+| [連接手錶](docs/INSTALL.zh-TW.md#手錶) | Wear OS 3 以上的圓形手錶。在 Galaxy Watch 8，以及 Wear OS 3、4、6 的模擬器上試過 |
 | [從外面連線、忘記金鑰](docs/INSTALL.zh-TW.md#存取金鑰和安全性) | HTTPS、VPN、重新產生金鑰 |
 
 ## 隱私
@@ -130,7 +130,6 @@ pytest tests -q -n 4
 
 想做的方向，不保證時間。
 
-- 提供手錶安裝檔，不必自己編譯
 - 選用的 SearXNG，和 `voice-cpu` 一樣可以加裝
 - 群組對話：和多個角色一起聊天
 - 手機 App：不必另外架設 Gateway 也能使用

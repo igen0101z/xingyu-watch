@@ -4,7 +4,7 @@
 
 ## Reporting a vulnerability
 
-Please open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue. Include the version (commit), the steps to reproduce it and what could happen, and remove keys and personal data.
+Please open the **Security** tab of this repository and choose **Report a vulnerability**. Do not open a public issue. Include the version (release or commit), the steps to reproduce it and what could happen, and remove keys and personal data.
 
 XingYu is maintained by one person. Only the latest version receives fixes, and there is no guaranteed response time.
 
@@ -23,7 +23,7 @@ XingYu is maintained by one person. Only the latest version receives fixes, and 
 
 ## 回報漏洞
 
-請到這個 repo 的 **Security** 分頁按 **Report a vulnerability** 私下回報，不要開公開的 issue。請寫明版本（commit）、重現步驟和可能的影響，並移除金鑰和個人資料。
+請到這個 repo 的 **Security** 分頁按 **Report a vulnerability** 私下回報，不要開公開的 issue。請寫明版本（Release 或 commit）、重現步驟和可能的影響，並移除金鑰和個人資料。
 
 星語由一個人維護，只修正最新的版本，無法保證回覆的時間。
 

@@ -4,9 +4,11 @@ import hashlib
 import io
 import math
 import struct
+import sys
 import tarfile
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -30,6 +32,7 @@ from app.engines import (
     OnnxVoiceBackend,
     SynthesisResult,
     TranscriptionResult,
+    _SenseVoiceHolder,
     classify_voice_metadata,
     detect_target_language,
     pcm_float_to_pcm16_bytes,
@@ -389,6 +392,16 @@ def test_language_detection_and_voice_resolution() -> None:
 # ==============================================================================
 # 3. FastAPI OpenAI-Compatible API Endpoints, Partial Installs & Auth
 # ==============================================================================
+
+
+@pytest.mark.parametrize(("heard", "text"), [("그.", ""), (" 그 ", ""), ("그。", ""), ("", ""), ("그래.", "그래."), ("Yeah.", "Yeah."), ("好。", "好。"), ("그 사람 누구야?", "그 사람 누구야?")])
+def test_a_recording_in_which_nobody_speaks_has_no_text(monkeypatch: pytest.MonkeyPatch, heard: str, text: str) -> None:
+    """SenseVoice always hears something. In a quiet room it is one Korean syllable, and the character answered it (C-68)."""
+    monkeypatch.setitem(sys.modules, "soundfile", SimpleNamespace(read=lambda file, dtype: (np.zeros(16000, dtype=dtype), 16000), LibsndfileError=ValueError))
+    listener = _SenseVoiceHolder({}, 1)
+    result = SimpleNamespace(text=heard, lang="<|ko|>")
+    listener._recognizer = SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda rate, data: None, result=result), decode_stream=lambda stream: None)
+    assert listener.transcribe(_make_sine_wav()).text == text
 
 
 def test_api_full_flow_wav_pcm_voices_models_and_asr() -> None:

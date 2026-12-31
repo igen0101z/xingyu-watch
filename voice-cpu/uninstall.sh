@@ -67,7 +67,10 @@ fi
 (cd "${SCRIPT_DIR}" && python3 -m app.catalog uninstall --models-dir "${MODELS_DIR}" >/dev/null)
 rm -rf "${SCRIPT_DIR}/.venv" "${SCRIPT_DIR}/.python" "${SCRIPT_DIR}/.uv" "${ENV_FILE}"
 
-if [ "${RESET_GATEWAY}" != "no" ] && [ -f "${GATEWAY_CONFIG}" ]; then
+gateway_data="$(dirname "${GATEWAY_CONFIG}")"
+if [ "${RESET_GATEWAY}" != "no" ] && [ -d "${gateway_data}" ] && [ ! -x "${gateway_data}" ]; then
+  echo "[voice-cpu] The Gateway's settings belong to another user and were not changed. If the Gateway used this service, change that in the console."
+elif [ "${RESET_GATEWAY}" != "no" ] && [ -f "${GATEWAY_CONFIG}" ]; then
   result="$(python3 - "${GATEWAY_CONFIG}" "${PORT}" "${RESET_GATEWAY}" <<'PY'
 import json
 import os

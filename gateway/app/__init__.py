@@ -1,1 +1,1 @@
-__version__ = "2.6.0"
+__version__ = "0.9.0"  # the same as versionName in wear-app/app/build.gradle.kts
