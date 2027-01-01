@@ -138,7 +138,8 @@ def test_an_address_is_never_taken_for_the_name_of_a_calendar(monkeypatch: pytes
 
 def test_the_installers_look_at_the_version_of_python_first() -> None:
     """`asyncio.timeout` came with 3.11. With 3.10 everything can be installed and starts, but nobody gets an answer."""
-    linux, windows = ((GATEWAY / name).read_text(encoding="utf-8-sig") for name in ("deploy/install-lxc.sh", "run.ps1"))
+    linux, shared, windows = ((GATEWAY / name).read_text(encoding="utf-8-sig") for name in ("deploy/install-lxc.sh", "../scripts/windows-python.ps1", "run.ps1"))
+    windows = windows.replace('. (Join-Path $RepoDir "scripts\\windows-python.ps1")', shared)  # it loads this file
     version = re.search(r"FROM python:(\d+\.\d+)", (GATEWAY / "Dockerfile").read_text(encoding="utf-8"))[1]
     assert f"sys.version_info < ({version.replace('.', ', ')})" in linux and f'[version]"{version}"' in windows
     for script in (linux, windows):

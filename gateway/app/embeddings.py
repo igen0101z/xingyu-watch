@@ -12,6 +12,7 @@ from typing import Any, Sequence
 import httpx
 
 from .config import GatewaySettings
+from .host import usual_omlx
 from .lang import tr
 from .model_profiles import is_local_endpoint
 from .storage import what_failed
@@ -139,8 +140,9 @@ class EmbeddingClient:
             url = f"{url}/v1"
         return url
 
-    def __init__(self, get_settings) -> None:
+    def __init__(self, get_settings, gemini_key=lambda s: (s.gemini_api_key or "").strip()) -> None:
         self._get_settings = get_settings
+        self._gemini_key = gemini_key
         self._http_client: httpx.AsyncClient | None = None
         self._http_loop: asyncio.AbstractEventLoop | None = None
 
@@ -171,8 +173,10 @@ class EmbeddingClient:
         *,
         timeout: float = 8.0,
         settings: GatewaySettings | None = None,
+        failures: list[Exception] | None = None,
     ) -> tuple[list[bytes | None], str]:
-        """Embed a batch of texts and return `(list_of_blobs, model_key)`. Never raises on transient errors."""
+        """Embed a batch of texts and return `(list_of_blobs, model_key)`. Never raises on transient errors: who wants to
+        know why there are none gives a list for them."""
         s = settings or self._get_settings()
         prov = (s.memory_embedding_provider or "none").strip().lower()
         model_key = self.active_model_key(s)
@@ -196,6 +200,8 @@ class EmbeddingClient:
                 return [None] * len(texts), model_key
         except Exception as exc:
             logger.warning("Embedding (%s) skipped: %s", model_key, what_failed(exc))
+            if failures is not None:
+                failures.append(exc)
             return [None] * len(texts), model_key
 
         out: list[bytes | None] = [None] * len(texts)
@@ -221,7 +227,7 @@ class EmbeddingClient:
         *,
         timeout: float = 8.0,
     ) -> list[list[float]]:
-        base = (s.omlx_base_url or "http://127.0.0.1:8000/v1").strip().rstrip("/")
+        base = (s.omlx_base_url or usual_omlx()).strip().rstrip("/")
         if not base.endswith("/v1"):
             base += "/v1"
         model = (s.memory_embedding_model or "").strip() or "Qwen3-Embedding-0.6B-8bit"
@@ -293,7 +299,7 @@ class EmbeddingClient:
         *,
         timeout: float = 10.0,
     ) -> list[list[float]]:
-        api_key = (s.gemini_api_key or "").strip()
+        api_key = self._gemini_key(s)
         if not api_key:
             raise RuntimeError(tr("尚未設定 Gemini API Key"))
         model = (s.memory_embedding_model or "").strip()

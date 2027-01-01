@@ -158,11 +158,11 @@ def says(kind: str, text: str, ends: str) -> dict[str, Any]:
     return {"choices": [{"message": {"content": text}, "finish_reason": ends}]}
 
 
-@pytest.mark.parametrize("text, ends, read", [("", "length", False), ("<think>想一想", "length", False), ("以下是值得記住的：", "length", False), ('[{"content": "對花生過敏"}] 這是因為', "length", True), ("", "stop", True), ("[]", "stop", True)])
+@pytest.mark.parametrize("text, ends, read", [("", "length", False), ("", "no room", False), ("<think>想一想", "length", False), ("以下是值得記住的：", "length", False), ('[{"content": "對花生過敏"}] 這是因為', "length", True), ("", "stop", True), ("[]", "stop", True)])
 @pytest.mark.parametrize("kind", ["omlx", "openai_compat", "anthropic", "gemini"])
 def test_an_answer_without_room_is_not_nothing(tmp_path, monkeypatch: pytest.MonkeyPatch, kind: str, text: str, ends: str, read: bool) -> None:
     """Thinking can take all the room there is for the answer."""
-    ends = {"anthropic": {"length": "max_tokens", "stop": "end_turn"}, "gemini": {"length": "incomplete", "stop": "completed"}}.get(kind, {}).get(ends, ends)
+    ends = {"anthropic": {"length": "max_tokens", "stop": "end_turn", "no room": "model_context_window_exceeded"}, "gemini": {"length": "incomplete", "stop": "completed", "no room": "incomplete"}}.get(kind, {"no room": "model_length"}).get(ends, ends)
     history = _make_history([("我對花生過敏，吃到會很不舒服", "好的，我記住了！")])
     extractor = with_service(tmp_path, monkeypatch, history, kind, text, ends)
     assert asyncio.run(extractor.extract_recent("testbot"))["ok"] is read
@@ -262,7 +262,7 @@ def test_only_what_was_stored_counts_as_done(monkeypatch: pytest.MonkeyPatch) ->
 
         monkeypatch.setattr(embedder, "embed_batch", embed)
         answer = client.post("/api/memories/reindex", json={}).json()
-        assert (answer["embedded_now"], answer["failed"]) == (1, 1)
+        assert (answer["embedded_now"], answer["failed"], answer["error"]) == (1, 1, "模型回傳空向量")
 
         # All of them again, while the file cannot be written: the old numbers are no success
         async def again(texts: list[str], **_kw):
@@ -275,6 +275,44 @@ def test_only_what_was_stored_counts_as_done(monkeypatch: pytest.MonkeyPatch) ->
             answer = client.post("/api/memories/reindex", json={"force_all": True}).json()
             other.rollback()
         assert (answer["ok"], answer["embedded_now"], answer["failed"]) == (False, 0, 3)
+        assert answer["error"] == "長期記憶資料庫暫時無法存取"
+
+
+@pytest.mark.parametrize("fails", ["refused", "late", 401, 404, "nothing", "soon"])
+@pytest.mark.parametrize("language", ["zh-TW", "en"])
+def test_rebuilding_the_index_says_why_it_failed(monkeypatch: pytest.MonkeyPatch, fails: str | int, language: str) -> None:
+    """In the words of the button beside it, and how many: nothing at all came after 「操作失敗：」."""
+    asked = 0
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        nonlocal asked
+        asked += 1
+        wanted = json.loads(request.content)["input"]
+        if fails == "soon" and len(wanted) == 16:  # the first ones are done before it goes away
+            return httpx.Response(200, json={"data": [{"index": i, "embedding": [1.0, 0.0]} for i in range(16)]})
+        if fails == "late":
+            raise httpx.ReadTimeout("", request=request)
+        if fails in ("refused", "soon"):
+            raise httpx.ConnectError("", request=request)
+        return httpx.Response(200, json={"data": []}) if fails == "nothing" else httpx.Response(int(fails), request=request)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **{k: v for k, v in kw.items() if k != "transport"}))
+    with TestClient(create_app(), headers={"Accept-Language": language}) as client:
+        client.post("/api/config", json={"memory_embedding_provider": "openai_compat", "memory_embedding_base_url": "http://192.168.1.10:11434/v1", "memory_embedding_model": "m"})
+        store = client.app.state.memory_store
+        for n in range(20):
+            store.add_memory(f"第 {n} 件完全不同的事")
+        answered = client.post("/api/memories/reindex", json={}).json()
+        tested = client.post("/api/memories/test-embedding").json()
+        assert asked == 3  # two parts of twenty memories, and the test
+        done = 16 if fails == "soon" else 0
+        assert (answered["ok"], answered["embedded_now"], answered["failed"]) == (bool(done), done, 20 - done)
+        assert answered["error"] == tested["error"] != ""
+        for m in store.list_memories(limit=None):
+            store.delete_memory(m["id"])
+        nothing_left = client.post("/api/memories/reindex", json={}).json()
+        assert (nothing_left["ok"], nothing_left["failed"], nothing_left["error"]) == (True, 0, "")
 
 
 # ---- a turn ----

@@ -156,6 +156,40 @@ def test_the_heading_and_the_buttons_belong_to_the_part_that_is_open(server, ope
     expect(heading).to_contain_text("1 筆")
 
 
+def test_it_says_when_more_memories_are_pinned_than_are_used(server, open_page) -> None:
+    """Shared ones and her own count together, and only for the character of now."""
+    for n in range(25):
+        server.api("/api/memories", {"content": f"大家的第 {n} 件事", "scope": "shared", "kind": "core"})
+    for n in range(15):
+        server.api("/api/memories", {"content": f"千問的第 {n} 件事", "scope": "qianwen", "kind": "core"})
+    server.api("/api/profiles/qianwen/activate", {})
+    page = open_page(server)
+    said = page.locator(".head + .note")
+    expect(page.locator(".head h2")).to_contain_text("常駐 40 筆")
+    expect(said).to_have_count(0)
+    server.api("/api/memories", {"content": "千問的最後一件事", "scope": "qianwen", "kind": "core"})
+    expect(said).to_have_text("目前角色的常駐記憶（含共用）有 41 筆，每次對話只參考其中 40 筆")
+    part = page.locator(".pick")
+    part.filter(has_text="共用記憶").click()
+    expect(said).to_be_visible()
+    part.filter(has_text="千問").click()
+    expect(said).to_be_visible()
+    part.filter(has_text="哈基米").click()
+    expect(page.locator(".head h2")).to_contain_text("哈基米")
+    expect(said).to_have_count(0)
+    part.filter(has_text="全部").click()
+    expect(said).to_be_visible()
+    server.api("/api/profiles/gemini/activate", {})
+    expect(said).to_have_count(0)
+    server.api("/api/profiles/qianwen/activate", {})
+    expect(said).to_be_visible()
+    server.api("/api/model-profiles", {"id": "muse", "name": "Muse", "llm_provider": "muse_bridge", "llm_model": "meta-muse"})
+    server.api("/api/profiles/qianwen", {"model_profile_id": "muse"})  # it remembers by itself and gets none of them
+    expect(said).to_have_count(0)
+    server.api("/api/config", {"memory_enabled": False})
+    expect(said).to_have_count(0)
+
+
 def test_the_list_of_models_comes_from_the_address_that_was_just_typed(server, open_page) -> None:
     server.api("/api/config", {"memory_embedding_provider": "openai_compat"})
     page = open_page(server)
@@ -685,7 +719,8 @@ def test_asks_for_the_key_again_when_it_is_no_longer_valid(make_server, open_pag
     page.evaluate("[...document.querySelectorAll('.pick')].find((b) => b.textContent.includes('共用記憶'))?.click()")
     expect(page.get_by_role("heading", name="登入星語")).to_be_visible()
     page.get_by_label("存取金鑰").fill("right-token")
-    page.get_by_role("button", name="登入").click()
+    with page.expect_websocket():  # it asks for a ticket first: the list can be there before the connection
+        page.get_by_role("button", name="登入").click()
     expect(page.locator(".list h1")).to_have_text("記憶")
     expect(page.get_by_text("尚無記憶。")).to_be_visible()
     assert [c.is_closed() for c in connections] == [True, False]  # with two of them, everything would arrive twice
@@ -728,6 +763,37 @@ def test_choosing_a_model_and_testing_it_at_once(server, open_page) -> None:
     page.get_by_role("button", name="測試", exact=True).click()
     expect(page.get_by_text("正常：x，8 維")).to_be_visible()
     assert order == ["saved", "tested"]
+
+
+def test_why_the_index_could_not_be_rebuilt(server, open_page) -> None:
+    """The same words as for the button beside it, and how many. They have to be indexed again after that."""
+    for n in range(3):
+        server.api("/api/memories", {"content": f"第 {n} 件完全不同的事", "scope": "shared"})
+    server.api("/api/config", {"memory_embedding_provider": "openai_compat", "memory_embedding_base_url": "http://127.0.0.1:9/v1", "memory_embedding_model": "old"})
+    page = open_page(server)
+    pick(page, "記憶設定").click()
+    note = page.locator("p.note")
+    page.get_by_label("模型名稱").fill("embedder")
+    page.get_by_role("button", name="測試", exact=True).click()
+    expect(note).to_contain_text("操作失敗：無法連線到此服務", timeout=15000)
+    why = note.inner_text().removeprefix("操作失敗：")
+    rebuild = page.get_by_role("button", name="重建搜尋索引")
+    rebuild.click()
+    expect(note).to_have_text(f"3 筆無法建立索引：{why}", timeout=15000)
+    expect(note).to_have_class("note bad")
+    expect(rebuild).to_have_class("btn fill")
+
+    answer = {"ok": True, "embedded_now": 2, "failed": 1, "error": "此服務回應逾時"}
+    page.route("**/api/memories/reindex", lambda r: r.fulfill(json=answer))
+    rebuild.click()
+    expect(note).to_have_text("已新增 2 筆，1 筆無法建立索引：此服務回應逾時")
+    expect(note).to_have_class("note bad")
+    expect(rebuild).to_have_class("btn fill")
+    answer.update(embedded_now=1, failed=0, error="")
+    rebuild.click()
+    expect(note).to_have_text("已重建索引，新增 1 筆")
+    expect(note).to_have_class("note good")
+    expect(rebuild).to_have_class("btn soft")
 
 
 def test_a_model_of_its_own_can_tidy_the_memories(server, open_page) -> None:

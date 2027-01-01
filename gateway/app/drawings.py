@@ -76,7 +76,11 @@ class Drawings:
     def public(self) -> dict[str, Any]:
         """`ready`: all are here. `none`: they are not offered. `missing`, `loading` or `failed` otherwise."""
         d, loading = wanted(), self._task is not None and not self._task.done()
-        state = "ready" if not self.missing() else "none" if not address() else "loading" if loading else "failed" if self._failed else "missing"
+        try:
+            missing = bool(self.missing())
+        except OSError:  # the console opens with this. Nothing is written over a drawing that cannot be looked at.
+            missing = True
+        state = "ready" if not missing else "none" if not address() else "loading" if loading else "failed" if self._failed else "missing"
         source = f"https://github.com/{d['repo']}/blob/{d['version']}/NOTICE" if d["repo"] else ""
         return {"state": state, "bytes": d["bytes"], "done": min(self._done, d["bytes"]) if loading else 0, "notice_url": source}
 

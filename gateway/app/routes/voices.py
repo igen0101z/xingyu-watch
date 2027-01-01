@@ -9,6 +9,7 @@ import httpx
 from pydantic import BaseModel
 
 from ..context import AppContext
+from ..host import speech_installer
 from ..lang import tr
 from ..languages import SPOKEN, spoken_language
 from ..model_profiles import ModelProfileManager
@@ -336,6 +337,7 @@ def build_voices_router(ctx: AppContext) -> APIRouter:
 
         return {
             "found": False,
+            "installer": speech_installer(),
             "checked": checked,
             "installed": {},
             "default_voices": {},

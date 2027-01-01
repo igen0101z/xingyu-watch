@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import shutil
 import socket
@@ -14,7 +15,9 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.config import GatewaySettings
+from app import config
+from app.config import GatewaySettings, omlx_key_for
+from app.embeddings import EmbeddingClient
 from app.engines.anthropic_engine import normalize_anthropic_base_url
 from app.engines.openai_compat_engine import normalize_openai_base_url
 from app.host import DOCKER_HOST, beside, connection_advice
@@ -24,6 +27,7 @@ from app.model_profiles import ModelProfile, discover_provider_models, is_local_
 from app.usage_billing import detect_billing_provider
 
 GATEWAY = Path(__file__).resolve().parents[1]
+SCRIPTS = GATEWAY.parent / "scripts"
 
 
 @pytest.fixture
@@ -92,6 +96,64 @@ def test_the_list_of_models_is_looked_for_in_the_same_place(docker: None, monkey
     assert found["ok"] and asked == [f"http://{DOCKER_HOST}:11434/v1/models"]
 
 
+USUAL, IN_DOCKER = "http://127.0.0.1:8000/v1", f"http://{DOCKER_HOST}:8000/v1"
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """What was asked for, and with which key."""
+    got: list[tuple[str, str]] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        got.append((str(request.url), request.headers.get("authorization", "").removeprefix("Bearer ")))
+        return httpx.Response(200, json={"data": [{"id": "some-model", "index": 0, "embedding": [1.0, 0.0]}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **{k: v for k, v in kw.items() if k != "transport"}))
+    return got
+
+
+@pytest.mark.parametrize(("inside", "url"), [("", USUAL), ("1", IN_DOCKER)])
+def test_the_shared_omlx_is_looked_for_beside_the_gateway(monkeypatch: pytest.MonkeyPatch, asked: list, inside: str, url: str) -> None:
+    """It was the container itself, where no oMLX can be. Also when the address was emptied."""
+    monkeypatch.setenv("WATCHBOT_IN_CONTAINER", inside)
+    with TestClient(create_app()) as client:
+        assert client.get("/api/config").json()["omlx_base_url"] == url
+    for settings in (GatewaySettings(), GatewaySettings(omlx_base_url="")):
+        asked.clear()
+        assert asyncio.run(discover_provider_models(settings=settings, provider="omlx"))["ok"]
+        assert asyncio.run(EmbeddingClient(lambda: settings)._embed_omlx(["a word"], settings)) == [[1.0, 0.0]]
+        assert [address for address, _ in asked] == [f"{url}/models", f"{url}/embeddings"]
+
+
+def test_an_address_that_was_chosen_stays_in_docker(docker: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    config.RUNTIME_CONFIG_PATH.write_text(json.dumps({"omlx_base_url": USUAL, "omlx_api_key": "of the mac"}), encoding="utf-8")
+    model = ModelProfile(id="own", name="own", llm_provider="omlx", llm_base_url=USUAL, llm_model="some-model")
+    with TestClient(create_app()) as client:
+        client.post("/api/config", json={"ui_language": "zh-TW"})
+        assert client.get("/api/config").json()["omlx_base_url"] == USUAL
+        assert omlx_key_for(client.app.state.config_mgr.settings, model.llm_base_url) == "of the mac"
+    saved = json.loads(config.RUNTIME_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert (saved["omlx_base_url"], saved["omlx_api_key"]) == (USUAL, "of the mac")
+    monkeypatch.setenv("OMLX_BASE_URL", "http://192.168.1.10:8000/v1")
+    assert GatewaySettings().omlx_base_url == "http://192.168.1.10:8000/v1"
+
+
+@pytest.mark.parametrize(("inside", "here", "other"), [("", USUAL, IN_DOCKER), ("1", IN_DOCKER, USUAL)])
+def test_a_key_for_the_usual_address_goes_there_and_nowhere_else(monkeypatch: pytest.MonkeyPatch, asked: list, inside: str, here: str, other: str) -> None:
+    """The container and the computer that runs it are two places."""
+    monkeypatch.setenv("WATCHBOT_IN_CONTAINER", inside)
+    with TestClient(create_app()) as client:
+        client.post("/api/config", json={"omlx_api_key": "of the mac"})  # the address is the one that was there
+        for url, key in ((here, "of the mac"), ("", "of the mac"), (other, "not-needed")):
+            asked.clear()
+            assert client.post("/api/models/discover", json={"provider": "omlx", "base_url": url}).json()["ok"]
+            assert asked == [(f"{url or here}/models", key)]
+        client.post("/api/config", json={"omlx_base_url": here})
+        assert client.get("/api/config").json()["omlx_api_key_set"] is True
+        assert client.post("/api/config", json={"omlx_base_url": other}).json()["omlx_api_key_set"] is False
+
+
 @pytest.mark.parametrize("inside", [False, True])
 def test_a_list_of_models_that_nobody_gives(nobody: str, inside: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     """“All connection attempts failed” was all that somebody new could read there."""
@@ -118,33 +180,34 @@ def test_only_a_service_that_was_not_reached_comes_with_advice(docker: None) -> 
 
 
 def test_windows_needs_no_python_of_its_own() -> None:
-    script = (GATEWAY / "run.ps1").read_text(encoding="utf-8-sig")
+    script = (SCRIPTS / "windows-python.ps1").read_text(encoding="utf-8-sig")
     get, use = script.index("function Get-Uv"), script.index('& ".uv\\uv.exe" venv')
     assert re.search(r'\$UvUrl = "https://github\.com/astral-sh/uv/releases/download/\d+\.\d+\.\d+/', script), "always the version that was checked"
     assert re.search(r'\$UvHash = "[0-9a-f]{64}"', script)
     assert get < script.index("Get-FileHash") < script.index("-ne $UvHash") < script.index("ExtractToDirectory") < use, "checked before it runs"
-    before = script[script.index("$Installed = Get-PythonVersion"):use]
+    start = (GATEWAY / "run.ps1").read_text(encoding="utf-8-sig")
+    before = start[start.index("$Installed = Get-PythonVersion"):start.index("New-VenvWithPython $GatewayDir")]
     assert "exit 1" not in before, "without a Python it goes on"
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="needs Windows PowerShell")
 def test_unpacking_needs_no_texts_in_the_language_of_the_user(tmp_path: Path) -> None:
     """C-82: `Expand-Archive` cannot be loaded where Windows has no texts for it in that language, such as English on a Chinese Windows."""
-    script = (GATEWAY / "run.ps1").read_text(encoding="utf-8-sig")
-    get = script[script.index("function Get-Uv"):script.index("# The Gateway needs Python 3.11.")]
+    script = (SCRIPTS / "windows-python.ps1").read_text(encoding="utf-8-sig")
+    get = script[script.index("function Get-Uv"):script.index("# Makes .venv in $Folder")]
     folder = tmp_path / "my [new] files"
     folder.mkdir()
     with zipfile.ZipFile(tmp_path / "uv.zip", "w") as z:
         z.writestr("uv.exe", "not a program")
     (tmp_path / "get.ps1").write_text(f"""\ufeff$ErrorActionPreference = "Stop"
 function Expand-Archive {{ throw "the module could not be loaded" }}
-$GatewayDir = "{folder}"
-Set-Location -LiteralPath $GatewayDir
+$Folder = "{folder}"
+Set-Location -LiteralPath $Folder
 $UvUrl = "http://192.168.1.20/uv.zip"
 $UvHash = "{hashlib.sha256((tmp_path / "uv.zip").read_bytes()).hexdigest()}"
-function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {{ [IO.File]::Copy("{tmp_path / "uv.zip"}", (Join-Path $GatewayDir $OutFile)) }}
+function Invoke-WebRequest([switch]$UseBasicParsing, $Uri, $OutFile) {{ [IO.File]::Copy("{tmp_path / "uv.zip"}", (Join-Path $Folder $OutFile)) }}
 {get}
-Get-Uv
+Get-Uv $Folder
 """, encoding="utf-8")
     ran = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(tmp_path / "get.ps1")], cwd=tmp_path, capture_output=True, text=True, errors="replace", timeout=60)
     assert (folder / ".uv" / "uv.exe").read_text() == "not a program", ran.stdout + ran.stderr

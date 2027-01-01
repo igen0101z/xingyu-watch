@@ -273,8 +273,12 @@ def _format_event_line(ev: dict[str, Any]) -> str:
     wd = _WEEKDAYS_ZH[st.weekday()]
     title = ev.get("summary") or "（無標題行程）"
     loc = f" @{ev['location']}" if ev.get("location") else ""
+    last = clock.last_day(st, en)
     if ev.get("all_day"):
-        return f"- {st:%Y-%m-%d}（{wd}）全天｜{title}{loc}"
+        until = f"～{last:%Y-%m-%d}（{_WEEKDAYS_ZH[last.weekday()]}）" if last > st.date() else ""
+        return f"- {st:%Y-%m-%d}（{wd}）{until}全天｜{title}{loc}"
+    if last > st.date():
+        return f"- {st:%Y-%m-%d}（{wd}）{st:%H:%M}～{en:%Y-%m-%d}（{_WEEKDAYS_ZH[en.weekday()]}）{en:%H:%M}｜{title}{loc}"
     return f"- {st:%Y-%m-%d}（{wd}）{st:%H:%M}–{en:%H:%M}｜{title}{loc}"
 
 

@@ -1,4 +1,4 @@
-"""Makes the Simplified Chinese words of the console and the watch from the ones for Taiwan.
+"""Makes the Simplified Chinese words of the console, the demo page and the watch from the ones for Taiwan.
 
     python scripts/make_zh_cn.py          writes the files
     python scripts/make_zh_cn.py --check  only says whether they are up to date
@@ -18,6 +18,7 @@ sys.path.insert(0, str(ROOT / "gateway"))
 from app.lang import simplified  # noqa: E402
 
 CONSOLE = ROOT / "gateway" / "static" / "console" / "lang"
+DEMO = ROOT / "demo" / "lang"
 WATCH = ROOT / "wear-app" / "app" / "src" / "main" / "res"
 _KANA = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")  # without ・, which stands between Chinese words as well
 
@@ -36,7 +37,7 @@ def watch(source: str) -> str:
 
 
 def made() -> dict[Path, str]:
-    files = {CONSOLE / "zh-CN.js": console((CONSOLE / "zh-TW.js").read_text(encoding="utf-8"))}
+    files = {folder / "zh-CN.js": console((folder / "zh-TW.js").read_text(encoding="utf-8")) for folder in (CONSOLE, DEMO)}
     taiwan = WATCH / "values-zh-rTW" / "strings.xml"
     if taiwan.is_file():  # the public repository may come without the watch
         files[WATCH / "values-zh-rCN" / "strings.xml"] = watch(taiwan.read_text(encoding="utf-8"))

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from .config import omlx_key_for
 from .lang import tr
 from .model_profiles import OPENAI_COMPAT_PRESETS, ModelProfile, discover_provider_models, gemini_model_of, is_local_endpoint
+from .storage import key_in_use
 from .voice_service import format_service_error
 
 if TYPE_CHECKING:
@@ -42,6 +43,7 @@ async def model_state(ctx: AppContext, mp: ModelProfile) -> dict[str, str]:
         key = key or settings.gemini_api_key.strip()
     if not model:
         return {"state": "unset", "error": tr("尚未選擇模型")}
+    key_in_use.set(key)
     try:
         found = await asyncio.wait_for(
             discover_provider_models(provider=provider, settings=settings, base_url=url, api_key=key, preset=mp.llm_preset, timeout=ASK_SEC - 1, raise_errors=True),

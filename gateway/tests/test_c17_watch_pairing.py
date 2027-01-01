@@ -8,6 +8,7 @@ import time
 from typing import Any
 
 import pytest
+from console_page import ConsolePage
 from fastapi.testclient import TestClient
 from starlette.routing import Route, WebSocketRoute
 from starlette.websockets import WebSocketDisconnect
@@ -95,13 +96,66 @@ def test_c17_normalize_watch_ws_url_table() -> None:
         assert normalize_watch_ws_url(raw) == expected, f"Failed for {raw!r}"
 
 
+WRONG_ADDRESS = (400, {"detail": "外網網址格式錯誤，須以 https 或 wss 開頭"})
+
+
+@pytest.mark.parametrize("raw", ["http://my.example.com", "http://my.example.com:18765", "ws://my.example.com/ws/watch", "HTTP://My.Example.com", "http://203.0.113.5:18765", "http://192.168.1.1.example.com", "http://[2001:db8::5]:18765", "http://nas:18765", "http://[2001:db8::1:18765", "[2001:db8::1"])
+def test_an_address_that_the_watch_would_not_use_is_not_saved(raw: str) -> None:
+    """Outside the home network it only connects with wss, so with these it never did, and nobody said why."""
+    app = create_app()
+    admin = ConsolePage(app)
+    for r in (admin.post("/api/config", json={"watchbot_public_url": raw, "omlx_max_tokens": 222}), admin.post("/api/remote/push-watch", json={"remote_url": raw})):
+        assert (r.status_code, r.json()) == WRONG_ADDRESS
+    settings = app.state.config_mgr.settings
+    assert settings.watchbot_public_url == "" and settings.omlx_max_tokens != 222
+
+
+@pytest.mark.parametrize("raw, kept", [
+    ("http://192.168.1.50:9000", "ws://192.168.1.50:9000/ws/watch"),
+    ("http://100.64.1.5:18765", "ws://100.64.1.5:18765/ws/watch"),  # Tailscale
+    ("ws://nas.local", "ws://nas.local/ws/watch"),
+    ("my.example.com", "wss://my.example.com/ws/watch"),
+    ("my.example.com:8443", "wss://my.example.com:8443/ws/watch"),
+    ("https://my.example.com", "wss://my.example.com/ws/watch"),
+    ("", ""),
+])
+def test_an_address_that_the_watch_uses_is_saved(raw: str, kept: str) -> None:
+    admin = ConsolePage(create_app())
+    assert admin.post("/api/config", json={"watchbot_public_url": raw}).json()["watchbot_public_url"] == kept
+
+
+@pytest.mark.parametrize("old", ["ws://my.example.com/ws/watch", "http://my.example.com"])  # from the page, or from .env
+def test_a_wrong_address_from_before_holds_up_nothing(old: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WATCHBOT_PUBLIC_URL", old)
+    admin = ConsolePage(create_app())
+    assert admin.post("/api/config", json={"omlx_max_tokens": 222}).json()["watchbot_public_url"] == old
+    assert admin.get("/api/health").json()["public_ws_url"] == "ws://my.example.com/ws/watch"
+    assert admin.post("/api/config", json={"omlx_max_tokens": 223, "watchbot_public_url": old}).status_code == 200  # sent along unchanged
+    # Otherwise a watch with the shared key would not hear of a new key, and could never connect again
+    key = admin.post("/api/auth/generate-token").json()["token"]
+    with admin.websocket_connect("/ws/watch", headers=_bearer(key)) as watch:
+        assert watch.receive_json()["type"] == "welcome"
+        assert admin.post("/api/remote/push-watch", json={"remote_url": old}).status_code == 200
+        assert watch.receive_json()["access_token"] == key
+    r = admin.post("/api/config", json={"watchbot_public_url": "http://other.example.com"})
+    assert (r.status_code, r.json()) == WRONG_ADDRESS
+    assert admin.post("/api/config", json={"watchbot_public_url": "https://my.example.com"}).json()["watchbot_public_url"] == "wss://my.example.com/ws/watch"
+
+
+def test_an_address_in_the_env_file_that_is_none_holds_up_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WATCHBOT_PUBLIC_URL", "http://[2001:db8::1:18765")
+    admin = ConsolePage(create_app())
+    assert admin.get("/api/health").json()["public_ws_url"] == ""
+    _pair_watch(admin, admin)
+
+
 def test_c17_pairing_flow_limits_expiry_repoll_and_no_secret_leaks(caplog: pytest.LogCaptureFixture, tmp_path: Path) -> None:
     """Full lifecycle: closed=403, bad code=404, re-request invalidates old, >5=429, expiry, 2-min re-poll grace, zero leaks."""
     now = [1_700_000_000.0]
     app = create_app()
     app.state.watch_mgr._now = lambda: now[0]
 
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     lan_watch = TestClient(app, base_url="http://192.168.1.10:18765", client=("192.168.1.55", 51000))
 
     # 1) Pairing is closed by default -> 403
@@ -192,7 +246,7 @@ def test_c17_pairing_flow_limits_expiry_repoll_and_no_secret_leaks(caplog: pytes
 def test_c17_watch_token_strictly_scoped_across_every_app_route() -> None:
     """Iterate EVERY route in app.routes: watch token ONLY works on `/ws/watch` and `GET /api/rigs/...`, 401 everywhere else."""
     app = create_app()
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     shared_tok = admin.post("/api/auth/generate-token").json()["token"]
     assert shared_tok
 
@@ -279,7 +333,7 @@ def test_c17_watch_token_strictly_scoped_across_every_app_route() -> None:
 def test_c17_removal_disconnects_shared_key_rotation_and_tokenless_gateway() -> None:
     """Removing watch disconnects with 4401; rotating shared token does not break paired watch; tokenless Gateway lets paired watch in while blocking unauthenticated non-loopback."""
     app = create_app()
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     lan_watch = TestClient(app, base_url="http://192.168.1.10:18765", client=("192.168.1.55", 51000))
 
     # Gateway has NO shared token configured
@@ -322,7 +376,7 @@ def test_c17_removal_disconnects_shared_key_rotation_and_tokenless_gateway() -> 
 def test_c17_push_watch_does_not_overwrite_paired_watch_token() -> None:
     """`POST /api/remote/push-watch` sends only `remote_url` to paired watches, while legacy shared-token watches still receive `access_token`."""
     app = create_app()
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     shared_tok = admin.post("/api/auth/generate-token").json()["token"]
     lan_watch = TestClient(app, base_url="http://192.168.1.10:18765", client=("192.168.1.55", 51000))
 
@@ -355,7 +409,7 @@ def test_c17_push_watch_does_not_overwrite_paired_watch_token() -> None:
 def test_c17_single_watch_eviction_4409_and_telemetry_reset_rules() -> None:
     """Second watch evicts first with 4409 and clears telemetry; same watch reconnecting keeps telemetry and gets 1000."""
     app = create_app()
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     lan_watch = TestClient(app, base_url="http://192.168.1.10:18765", client=("192.168.1.55", 51000))
 
     w1, tok1, _ = _pair_watch(admin, lan_watch, device_id="dev-A", name="Watch A", model="GW8")
@@ -444,7 +498,7 @@ class _UnreachableWatch:
 def test_c17_nobody_waits_for_a_watch_that_is_out_of_reach() -> None:
     """With older libraries closing takes 20 seconds; neither the next watch nor the click on 移除 may wait for it."""
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         watch, token, _ = _pair_watch(admin, admin, device_id="dev-far")
         away = _UnreachableWatch(4.0)
         app.state.hub.register_watch(away, watch_id=watch["id"], device_id="dev-far", auth_kind="watch")
@@ -467,7 +521,7 @@ def test_c17_nobody_waits_for_a_watch_that_is_out_of_reach() -> None:
 @pytest.mark.parametrize("how", ["removed", "replaced"])
 def test_c17_what_a_removed_or_replaced_watch_still_sends_is_ignored(how: str) -> None:
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         watch, token, _ = _pair_watch(admin, admin, device_id="dev-old")
         _, token_b, _ = _pair_watch(admin, admin, device_id="dev-new", replaces=True)
         with admin.websocket_connect("/ws/watch", headers=_bearer(token)) as ws:
@@ -489,7 +543,7 @@ def test_c17_what_a_removed_or_replaced_watch_still_sends_is_ignored(how: str) -
 def test_c17_a_full_disk_does_not_cut_off_a_paired_watch(monkeypatch: pytest.MonkeyPatch) -> None:
     """Notes like "last seen" may get lost; a change to who may connect happens completely or not at all."""
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         watch, token, _ = _pair_watch(admin, admin, device_id="dev-disk")
 
         def _disk_full(*_args: Any, **_kwargs: Any) -> None:
@@ -520,7 +574,7 @@ def test_c17_a_full_disk_does_not_cut_off_a_paired_watch(monkeypatch: pytest.Mon
 def test_c17_lookup_says_whether_another_watch_would_be_cut_off() -> None:
     """Pairing the watch that is connected right now (with the shared key so far) replaces nobody."""
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         shared = admin.post("/api/auth/generate-token").json()["token"]
         with admin.websocket_connect("/ws/watch", headers=_bearer(shared)) as ws:
             assert ws.receive_json()["type"] == "welcome"
@@ -537,7 +591,7 @@ def test_c17_lookup_says_whether_another_watch_would_be_cut_off() -> None:
 
 def test_c17_shared_key_wins_even_if_it_looks_like_the_key_of_a_watch() -> None:
     app = create_app()
-    admin = TestClient(app)
+    admin = ConsolePage(app)
     assert admin.post("/api/config", json={"watchbot_access_token": "wbw_my-own-made-up-test-key"}).status_code == 200
     assert admin.get("/api/config", headers=_bearer("wbw_my-own-made-up-test-key")).status_code == 200
     assert admin.get("/api/config", headers=_bearer("wbw_something-else")).status_code == 401
@@ -552,7 +606,7 @@ def test_c17_watch_with_the_shared_key_is_recognised_by_its_device_header(
 ) -> None:
     """4409 tells a watch to stay away, so it is only for another watch."""
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         shared = admin.post("/api/auth/generate-token").json()["token"]
 
         def _headers(device: str | None) -> dict[str, str]:
@@ -570,7 +624,7 @@ def test_c17_watch_with_the_shared_key_is_recognised_by_its_device_header(
 def test_c17_older_watch_app_keeps_working_as_before() -> None:
     """It opens several connections when it starts and does not say which watch it is: none of them may be closed."""
     app = create_app()
-    with TestClient(app) as admin:
+    with ConsolePage(app) as admin:
         shared = admin.post("/api/auth/generate-token").json()["token"]
         with admin.websocket_connect("/ws/watch", headers=_bearer(shared)) as first:
             assert first.receive_json()["type"] == "welcome"

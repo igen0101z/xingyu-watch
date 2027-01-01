@@ -109,14 +109,19 @@ export const MemorySettings = {
       await saving;
       try {
         const data = await api(path, body);
-        if (data.ok === false) throw new Error(data.error || data.detail);
-        note.value = { good: true, text: done(data) };
+        if (data.ok === false && !data.failed) throw new Error(data.error || data.detail);
+        note.value = { good: !data.failed, text: done(data) };
       } catch (err) { note.value = { text: L.failed(err.message) }; }
       busy.value = "";
     }
     const pick = async () => { await saving; picking.value = true; }; // the list comes from the address that was just typed
     const test = () => run("test", "/api/memories/test-embedding", {}, (d) => (d.provider === "none" ? W.testOff : W.testOk(d.model || d.model_key, d.dims, Math.round(d.latency_ms ?? 0))));
-    const reindex = () => run("index", "/api/memories/reindex", { force_all: false }, (d) => { changed.value = false; if (d.stats) store.memoryStats = d.stats; return W.reindexed(d.embedded_now ?? 0); });
+    const reindex = () => run("index", "/api/memories/reindex", { force_all: false }, (d) => {
+      if (d.stats) store.memoryStats = d.stats;
+      if (d.failed) return W.reindexFailed(d.embedded_now, d.failed, d.error);
+      changed.value = false;
+      return W.reindexed(d.embedded_now ?? 0);
+    });
 
     return { L, W, beside, TOGGLES, EMBED, cfg, on, save, groups, tidier, embedder, model, modelMissing, form, changed, picking, note, busy, useEmbedder, useModel, useServer, clearKey, keySays, request, pick, test, reindex };
   },
@@ -154,7 +159,7 @@ export const MemorySettings = {
             </template>
             <div v-if="embedder !== 'none'" class="row is-name"><label class="grow" for="embed-model">{{ W.embedModel }}</label><input id="embed-model" type="text" :placeholder="EMBED[embedder] || L.models.modelNone" v-model="form.model" v-model-name @change="useModel(form.model)" /><button type="button" class="btn soft" @click="pick">{{ L.pick.open }}</button></div>
             <div v-if="embedder !== 'none'" class="row"><span class="grow">{{ W.merge }}<span class="sub">{{ W.mergeWhy }}</span></span><switch-button :model-value="on('memory_semantic_dedup')" :label="W.merge" @update:model-value="save({ memory_semantic_dedup: $event })" /></div>
-            <div v-if="embedder !== 'none'" class="row"><span class="grow">{{ W.reindex }}<span class="sub">{{ W.reindexWhy }}</span></span>
+            <div v-if="embedder !== 'none'" class="row has-buttons"><span class="grow">{{ W.reindex }}<span class="sub">{{ W.reindexWhy }}</span></span>
               <button type="button" class="btn" :disabled="!!busy" @click="test">{{ busy === "test" ? W.testing : W.test }}</button>
               <button type="button" :class="['btn', changed ? 'fill' : 'soft']" :disabled="!!busy" @click="reindex">{{ busy === "index" ? W.reindexing : W.reindex }}</button></div>
           </div>

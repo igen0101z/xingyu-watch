@@ -14,6 +14,7 @@ from pydantic import BaseModel
 from . import __version__
 from .auth import (
     AUTH_COOKIE_NAME,
+    CONSOLE_HEADER,
     SmallPublicRequests,
     generate_access_token,
     is_authorized,
@@ -89,7 +90,7 @@ def create_app() -> FastAPI:
             allow_origins=cors_origins,
             allow_credentials=True,
             allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-            allow_headers=["Authorization", "Content-Type", "X-WatchBot-Token"],
+            allow_headers=["Authorization", "Content-Type", "X-WatchBot-Token", CONSOLE_HEADER],
         )
 
     ctx = AppContext(config_mgr=config_mgr)
@@ -108,7 +109,10 @@ def create_app() -> FastAPI:
             answer_like(request.headers.get("accept-language", ""))
         if request.method == "OPTIONS" or is_public_http_path(request.url.path):
             return await call_next(request)
-        if not ctx.authorize(request).allowed:
+        auth = ctx.authorize(request)
+        if auth.by_cookie and not auth.allowed:  # a page from before C-49, or one of another program
+            return JSONResponse(status_code=403, content={"detail": tr("網頁已更新，請重新整理")})
+        if not auth.allowed:
             detail = (
                 tr("尚未設定存取金鑰，目前僅能從主機存取")
                 if not ctx.expected_token()
@@ -171,8 +175,16 @@ def create_app() -> FastAPI:
         asyncio.create_task(ctx.hub.let_pages_sign_in_again())
         return {"ok": True, "new_key": new_key, "config": pub}
 
+    @app.post("/api/auth/ticket")
+    async def auth_ticket(request: Request) -> dict[str, str]:
+        """For the next connection of this page. Without an access key nobody asks for it."""
+        return {"ticket": ctx.tickets.give(request.cookies.get(AUTH_COOKIE_NAME) or "")}
+
     @app.post("/api/auth/logout")
-    async def auth_logout(response: Response) -> dict[str, Any]:
+    async def auth_logout(request: Request, response: Response) -> dict[str, Any]:
+        auth = ctx.authorize(request)
+        if auth.by_cookie and not auth.allowed:  # another program on this host must not sign the owner out either
+            raise HTTPException(status_code=403, detail=tr("網頁已更新，請重新整理"))
         response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
         return {"ok": True}
 

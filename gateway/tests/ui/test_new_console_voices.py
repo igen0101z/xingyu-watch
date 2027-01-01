@@ -26,12 +26,18 @@ def _make_silent_mp3(seconds: float = 14.0) -> bytes:
     return frame * count
 
 
-def _start_fake_voices_server():
+def _start_fake_voices_server(key: str = ""):
+    """With `key`, only for whoever brings it."""
     class _Handler(BaseHTTPRequestHandler):
         def log_message(self, *args) -> None:
             return
 
         def do_GET(self) -> None:
+            self.server.keys.append(self.headers.get("Authorization"))
+            if key and self.server.keys[-1] != f"Bearer {key}":
+                self.send_response(401)
+                self.end_headers()
+                return
             if self.path in ("/v1/voices", "/v1/audio/voices"):
                 raw = json.dumps({
                     "default_voices": {"zh": "zf_001", "ja": "jf_alpha"},
@@ -54,6 +60,7 @@ def _start_fake_voices_server():
 
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     srv.daemon_threads = True
+    srv.keys = []  # what it was sent
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv, srv.server_address[1]
 
@@ -511,6 +518,39 @@ def test_voices_typed_text_is_never_lost_or_wrongly_reported(server, open_page, 
     page.goto(f"{server.url}/#settings/voices/%E0%A4%A")
     page.reload()
     expect(page.locator(".side h1")).to_have_text("聲線")
+
+
+def test_the_voices_of_a_model_with_its_own_service(server, open_page) -> None:
+    """They were asked for with the shared key, and without an address even at the shared service."""
+    shared, shared_port = _start_fake_voices_server("shared-key")
+    own, own_port = _start_fake_voices_server("own-key")
+    try:
+        server.api("/api/config", {"shared_voice_provider": "openai_audio", "shared_voice_asr_base_url": f"http://127.0.0.1:{shared_port}/v1", "shared_voice_asr_api_key": "shared-key"})
+        server.api("/api/model-profiles", {"id": "own", "name": "自己的語音", "llm_provider": "openai_compat", "voice_pipeline": "openai_audio", "voice_base_url": f"http://127.0.0.1:{own_port}/v1", "voice_api_key": "own-key"})
+        server.api("/api/model-profiles", {"id": "official", "name": "官方", "llm_provider": "openai_compat", "voice_pipeline": "openai_audio", "voice_api_key": "openai-key"})
+        server.api("/api/profiles/qianwen", {"model_profile_id": "own"})
+        page = open_page(server, "settings/voices/qianwen")
+        row = page.locator(".row").filter(has_text="OpenAI 相容服務的聲音")
+        row.get_by_role("button", name="選擇").click()
+        page.get_by_role("dialog").get_by_role("button", name="zf_002").click()
+        expect(row.locator("input")).to_have_value("zf_002")
+        assert (own.keys, shared.keys) == (["Bearer own-key"], [])
+
+        server.api("/api/profiles/qianwen", {"model_profile_id": "official"})  # that one has no list
+        page.wait_for_timeout(300)  # until the page has heard of it
+        row.get_by_role("button", name="選擇").click()
+        expect(page.get_by_role("dialog").get_by_role("alert")).to_contain_text("尚未設定語音伺服器網址")
+        assert (own.keys, shared.keys) == (["Bearer own-key"], [])
+        page.keyboard.press("Escape")
+
+        page.goto(f"{server.url}/#settings/voices/gemini")  # 哈基米 speaks through the shared one
+        row.get_by_role("button", name="選擇").click()
+        expect(page.get_by_role("dialog").get_by_role("button", name="zf_001")).to_be_visible()
+        assert (own.keys, shared.keys) == (["Bearer own-key"], ["Bearer shared-key"])
+    finally:
+        for srv in (shared, own):
+            srv.shutdown()
+            srv.server_close()
 
 
 def test_unused_voice_is_heard_through_the_shared_service(server, open_page, ai) -> None:

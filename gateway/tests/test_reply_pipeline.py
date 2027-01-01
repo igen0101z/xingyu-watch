@@ -14,11 +14,17 @@ from app.config import GatewaySettings
 from app.engines.anthropic_engine import AnthropicEngine
 from app.engines.base import EngineCallbacks
 from app.engines.hybrid_engine import HybridEngine
+from app.engines.muse_engine import MuseBridgeEngine
 from app.engines.omlx_engine import OmlxEngine
 from app.engines.openai_compat_engine import OpenAICompatEngine
+from app.engines.reply_pipeline import ReplyPipeline
 from app.languages import Speech
+from app.mcp_manager import ResolvedMcpTool
 from app.model_profiles import ModelProfileCreate, ModelProfileManager, ModelProfileUpdate
 from app.profiles import ProfileManager
+
+TOOL_NOT_RUN = "回答已達長度上限，工具沒有執行"
+TOO_LONG_TO_FINISH, TOO_LONG = "回答已達長度上限，內容不完整", "回答已達長度上限，沒有完整的內容。請提高回答長度上限。"
 
 
 def _make_recorder() -> tuple[EngineCallbacks, list[tuple[str, Any]]]:
@@ -370,13 +376,14 @@ def test_e8_baseline_zh_stream_think_emotion_rp_and_tts_order(engine_kind: str):
     assert subs[-1] == ("早安呀，今天天氣真不錯！我們一起出門散步吧。", False, True)
     assert all("秘密推理" not in s[0] and "yawn" not in s[0] for s in subs)
 
-    # Lifecycle ordering: thinking -> speaking -> audio_start -> audio_cue -> audio_chunk -> audio_end -> usage -> idle
+    # Lifecycle ordering: thinking -> speaking -> audio_start -> audio_cue -> audio_chunk -> audio_end -> idle. The usage does
+    # not wait for the speech, which the next question can end (C-61)
     statuses = [v for k, v in events if k == "status"]
     assert statuses == ["thinking", "speaking", "idle"]
     keys = [k for k, _ in events]
     assert keys[0] == "status"
     assert keys.index("audio_start") < keys.index("audio_cue") < keys.index("audio_chunk") < keys.index("audio_end")
-    assert keys.index("audio_end") < keys.index("usage") < len(keys) - 1
+    assert keys.index("usage") < keys.index("audio_end")
     assert events[-1] == ("status", "idle")
     assert not any(k == "watch_fallback_subtitle" for k, _ in events)
     assert not any(k == "error" for k, _ in events)
@@ -634,6 +641,127 @@ def test_e8_reply_pipeline_direct_reset_and_cancel_cleanup():
     asyncio.run(_run())
 
 
+@pytest.mark.parametrize("language_mode", ["zh", "ja"])
+@pytest.mark.parametrize("engine_kind", ["omlx", "openai_compat"])
+def test_what_was_said_before_a_tool_does_not_stay_with_the_answer(engine_kind: str, language_mode: str) -> None:
+    before, after = {"zh": ("現在大約是三點左右喔。", "查到了，是四點喔。"), "ja": ("今は三時くらいですよ。||現在大約三點。", "四時ですよ。||是四點喔。")}[language_mode]
+    said = {"zh": "查到了，是四點喔。", "ja": "四時ですよ。"}[language_mode]
+
+    async def _run() -> None:
+        settings = GatewaySettings(dual_track_opencc=False, omlx_tts_min_chunk_chars=8, searxng_base_url="")
+        prof_mgr = ProfileManager()
+        model_mgr = ModelProfileManager(settings, prof_mgr)
+        about = {"llm_base_url": "http://192.168.1.9:8000/v1", "llm_model": "m", "llm_search_mode": "off", "llm_enable_search": False}
+        mp = model_mgr.create(ModelProfileCreate(id="m1", name="M", llm_provider=engine_kind, llm_api_key="sk-test", **about))
+        prof_mgr._profiles[prof_mgr.active_id] = prof_mgr.active_profile.model_copy(
+            update={"model_profile_id": mp.id, "engine": engine_kind, "language_mode": language_mode}
+        )
+        fake_tts = _FakeOmlxTTS()
+        cbs, events = _make_recorder()
+        clock = ResolvedMcpTool(
+            full_name="mcp__home__time", server_id="home", server_name="時鐘", server_badge="", original_name="time", description="現在幾點",
+            input_schema={"type": "object", "properties": {}}, read_only=True, est_tokens=10,
+        )
+
+        async def call_tool(*_a: Any, **_kw: Any) -> tuple[str, str]:
+            assert ("clear_audio", None) in events  # it is quiet again before the tool is asked, and not only after it
+            return "時鐘", "16:00"
+
+        kw = {"profile_mgr": prof_mgr, "model_mgr": model_mgr, "mcp_mgr": SimpleNamespace(get_tools_for_profile=lambda *_a, **_k: [clock], call_tool=call_tool)}
+        if engine_kind == "omlx":
+            engine: Any = OmlxEngine(lambda: settings, **kw)
+            engine.synthesize_sentence = fake_tts.synthesize_sentence
+        else:
+            engine = OpenAICompatEngine(lambda: settings, fake_tts, **kw)
+        call = {"index": 0, "id": "c1", "type": "function", "function": {"name": clock.full_name, "arguments": "{}"}}
+        sent: list[dict[str, Any]] = []
+
+        async def first_round():
+            yield f"data: {json.dumps({'choices': [{'delta': {'content': before + chr(10)}}]})}\n\n".encode()
+            while not any(name == "audio_chunk" for name, _ in events):  # she has begun to say it
+                await asyncio.sleep(0.005)
+            yield f"data: {json.dumps({'choices': [{'delta': {'tool_calls': [call]}, 'finish_reason': 'tool_calls'}]})}\n\ndata: [DONE]\n\n".encode()
+
+        def answer(req: httpx.Request) -> httpx.Response:
+            sent.append(json.loads(req.content))
+            return httpx.Response(200, content=first_round() if len(sent) == 1 else _openai_sse_bytes([after]))
+
+        engine._http_client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+        engine._http_loop = asyncio.get_running_loop()
+        try:
+            text, _ = await asyncio.wait_for(engine._stream_llm_and_tts([{"role": "user", "content": "幾點了"}], cbs), 10)
+        finally:
+            await engine._http_client.aclose()
+        assert "三" not in text and said in text
+        assert "三" not in next(v[0] for k, v in events if k == "subtitle" and v[2])
+        cleared = events.index(("clear_audio", None))
+        assert [v for k, v in events[cleared:] if k == "audio_cue"] and not [v for k, v in events[cleared:] if k == "audio_cue" and "三" in v]
+        assert before.strip() in sent[1]["messages"][-2]["content"]  # the model still knows what it said
+
+    asyncio.run(_run())
+
+
+BEFORE, AFTER = "好的，我幫你記下明天十點看牙醫", "已經幫你記下來了喔。"
+
+
+@pytest.mark.parametrize(
+    ("rounds", "ends", "answer", "emotion", "says"),
+    [
+        (["[happy]" + BEFORE, ""], "stop", BEFORE, "happy", []),
+        (["[happy]" + BEFORE, "[shy]"], "stop", BEFORE, "shy", []),
+        ([BEFORE, "*smile* \u3000"], "stop", BEFORE, "neutral", []),
+        ([BEFORE, "<think>嗯</think>"], "stop", BEFORE, "neutral", []),
+        ([BEFORE, "<think>嗯"], "length", BEFORE, "neutral", [TOO_LONG_TO_FINISH]),
+        (["[happy]" + BEFORE, "[shy]", ""], "stop", BEFORE, "happy", []),
+        (["現在先看看行事曆。", "[happy]" + BEFORE, ""], "stop", BEFORE, "happy", []),  # the last thing that was said
+        (["[happy]" + BEFORE, AFTER], "stop", AFTER, "neutral", []),
+        (["[happy]" + BEFORE, "然後有一天"], "length", BEFORE, "happy", [TOO_LONG_TO_FINISH]),
+        (["[happy]" + BEFORE, ""], "content_filter", "", "neutral", ["因內容限制，模型沒有回答"]),
+        (["[happy]" + BEFORE, "喵嗚汪嗚咩嗚" * 9], "stop", "啊、抱歉……剛才稍微分神了一下，可以再說一次嗎？", "neutral", []),  # words, but only the same ones
+        (["[shy]", ""], "stop", "", "neutral", ["模型沒有回答，請再試一次"]),
+    ],
+)
+@pytest.mark.parametrize("asked", [True, False])  # or she was only touched
+@pytest.mark.parametrize("translated", [False, True])
+def test_what_was_said_before_a_tool_is_the_answer_when_nothing_follows(translated: bool, asked: bool, rounds: list[str], ends: str, answer: str, emotion: str, says: list[str]) -> None:
+    callbacks, events = _make_recorder()
+    callbacks = replace(callbacks, asked=asked)
+    spoken: list[str] = []
+    in_two = {BEFORE: "はい、明日の十時に歯医者さんですね。", AFTER: "もう書いておきましたよ。", "現在先看看行事曆。": "先に予定を見てみますね。", "啊、抱歉……剛才稍微分神了一下，可以再說一次嗎？": "あっ、すみません……少しぼーっとしてしまいました。"}
+
+    async def voice(text: str, **_: Any) -> bytes:
+        spoken.append(text)
+        return b"\x01\x00" * 240
+
+    async def go() -> Any:
+        async with ReplyPipeline(callbacks=callbacks, profile=None, speech=Speech("ja", "zh") if translated else Speech("zh", "zh"), synthesize_sentence=voice, to_display=lambda text, *_: text) as reply:
+            for n, text in enumerate(rounds):
+                if n:
+                    await asyncio.sleep(0.02)  # she has begun to say it
+                    await reply.reset_for_tool_round()
+                    spoken.clear()
+                    events.append(("tool", None))
+                for zh, ja in in_two.items() if translated else ():
+                    text = text.replace(zh, f"{ja}||{zh}")
+                for at in range(0, len(text), 5):
+                    if not await reply.feed(text[at : at + 5]):
+                        break
+            return await reply.finish(stop_reason=ends)
+
+    result = asyncio.run(go())
+    last = events[len(events) - events[::-1].index(("tool", None)) :]
+    assert result.full_text == (f"{in_two[answer]}\n（{answer}）" if translated and answer else answer) and result.final_emotion == emotion
+    assert "".join(spoken) == (in_two[answer] if translated and answer else answer)
+    assert "".join(v for k, v in last if k == "audio_cue") == answer
+    assert [v for k, v in last if k == "subtitle" and v[2]] == [(answer, False, True)]
+    assert [v for k, v in last if k == "error"] == (says if asked or ends == "content_filter" else [])
+    shown = [v for k, v in last if k == "subtitle"]
+    assert not answer or BEFORE not in answer or [v for v in shown if answer in v[0]][0] == (answer, False, False)
+    assert ([v for k, v in events if k == "emotion"] or [None])[-1] == emotion
+    sound = [k for k, _ in last if k in ("audio_start", "audio_end", "clear_audio")]
+    assert sound == (["audio_start", "audio_end"] if answer else [])
+
+
 @pytest.mark.parametrize("engine_kind", ["omlx", "openai_compat", "anthropic", "hybrid"])
 def test_e8_interrupting_a_streaming_reply_stops_the_voice_worker(engine_kind: str, monkeypatch):
     """Interrupting while text is still streaming must stop background TTS too.
@@ -683,6 +811,8 @@ def test_e8_interrupting_a_streaming_reply_stops_the_voice_worker(engine_kind: s
         ("openai_compat", "length"),
         ("omlx", "length"),
         ("hybrid", "incomplete"),
+        ("anthropic", "model_context_window_exceeded"),
+        ("openai_compat", "model_length"),  # Mistral
     ],
 )
 def test_e7_truncated_reply_drops_unfinished_tail_across_all_engines(
@@ -706,6 +836,7 @@ def test_e7_truncated_reply_drops_unfinished_tail_across_all_engines(
     final_subs = [v for k, v in events if k == "subtitle" and v[2] is True]
     assert final_subs == [("今天台北天氣很晴朗適合散步喔！", False, True)]
     assert any("Reply truncated" in rec.message for rec in caplog.records)
+    assert [v for k, v in events if k == "error"] == [TOO_LONG_TO_FINISH]
 
 
 @pytest.mark.parametrize(
@@ -717,11 +848,19 @@ def test_e7_truncated_reply_drops_unfinished_tail_across_all_engines(
         ("hybrid", "incomplete"),
     ],
 )
-def test_e7_truncated_before_any_sentence_uses_fallback_and_keeps_short_complete_prefix(
+def test_e7_truncated_before_any_sentence_says_so_and_keeps_short_complete_prefix(
     engine_kind: str,
     trunc_reason: str,
 ):
-    """E-7: Preserves short complete sentence prefix before unfinished tail; falls back if zero complete sentences remain."""
+    """E-7: Preserves short complete sentence prefix before unfinished tail; says why there is no answer if zero complete sentences remain."""
+
+    def nothing_but(events: list[tuple[str, Any]]) -> None:
+        """No sound, no words, and one reason. Like any other question without an answer."""
+        assert [v for k, v in events if k == "error"] == [TOO_LONG]
+        assert [v for k, v in events if k == "subtitle" and v[2] is True] == [("", False, True)]
+        assert not any(k.startswith(("audio", "watch")) for k, _ in events)
+        assert [k for k, _ in events].count("usage") == 1 and events[-1] == ("status", "idle")
+
     # 1) Short complete sentence (< 8 chars) glued before an unfinished tail -> keeps "早安！", drops tail
     text_p, _emo_p, _ev_p, tts_p = asyncio.run(
         _run_engine_scenario(engine_kind, ["[happy] ", "早安！不過下午可能"], stop_reason=trunc_reason)
@@ -729,12 +868,12 @@ def test_e7_truncated_before_any_sentence_uses_fallback_and_keeps_short_complete
     assert text_p == "早安！"
     assert tts_p == [("早安！", "zh")]
 
-    # 2) Zero complete sentences before truncation -> speaks fallback sentence
-    text_e, _emo_e, _ev_e, tts_e = asyncio.run(
+    # 2) Zero complete sentences before truncation -> she does not apologize for it
+    text_e, _emo_e, ev_e, tts_e = asyncio.run(
         _run_engine_scenario(engine_kind, ["今天台北的天氣其實還蠻"], stop_reason=trunc_reason)
     )
-    assert text_e == "啊、抱歉……剛才稍微分神了一下，可以再說一次嗎？"
-    assert tts_e == [("啊、抱歉……剛才稍微分神了一下，可以再說一次嗎？", "zh")]
+    assert text_e == "" and tts_e == []
+    nothing_but(ev_e)
 
     # 3) Bilingual truncation: keeps complete first line, drops half-cut second line
     bi_tokens = [
@@ -742,7 +881,7 @@ def test_e7_truncated_before_any_sentence_uses_fallback_and_keeps_short_complete
         "おはよう、ご主人様！||早安，主人！\n",
         "今日はとてもいい||今天天氣非常",
     ]
-    text_bi, _emo_bi, _ev_bi, tts_bi = asyncio.run(
+    text_bi, _emo_bi, ev_bi, tts_bi = asyncio.run(
         _run_engine_scenario(
             engine_kind,
             bi_tokens,
@@ -752,9 +891,10 @@ def test_e7_truncated_before_any_sentence_uses_fallback_and_keeps_short_complete
     )
     assert text_bi == "おはよう、ご主人様！\n（早安，主人！）"
     assert tts_bi == [("おはよう、ご主人様！", "ja")]
+    assert [v for k, v in ev_bi if k == "error"] == [TOO_LONG_TO_FINISH]
 
-    # 4) Bilingual truncated before any complete line -> speaks bilingual fallback (hybrid keeps cat-girl tone)
-    text_bi_e, _emo_bi_e, _ev_bi_e, tts_bi_e = asyncio.run(
+    # 4) Bilingual truncated before any complete line
+    text_bi_e, _emo_bi_e, ev_bi_e, tts_bi_e = asyncio.run(
         _run_engine_scenario(
             engine_kind,
             ["今日はとてもいい||今天天氣非常"],
@@ -762,11 +902,56 @@ def test_e7_truncated_before_any_sentence_uses_fallback_and_keeps_short_complete
             stop_reason=trunc_reason,
         )
     )
-    if engine_kind == "hybrid":
-        assert "ぼーっとしちゃったにゃ" in text_bi_e
-    else:
-        assert "ぼーっとしてしまいました" in text_bi_e
-    assert len(tts_bi_e) == 1 and tts_bi_e[0][1] == "ja"
+    assert text_bi_e == "" and tts_bi_e == []
+    nothing_but(ev_bi_e)
+
+
+@pytest.mark.parametrize(
+    ("language_mode", "tokens", "kept", "says"),
+    [
+        ("zh", ["今天台北天氣很晴朗適合散步喔！"], "今天台北天氣很晴朗適合散步喔！", None),  # the limit was just enough
+        ("zh", ["從前有一隻貓。", "牠每天都在屋頂上曬太陽，"], "從前有一隻貓。牠每天都在屋頂上曬太陽，", TOO_LONG_TO_FINISH),
+        ("zh", ["從前有一隻貓。", "牠每天都在屋頂上曬太陽，", "然後有一天"], "從前有一隻貓。牠每天都在屋頂上曬太陽，", TOO_LONG_TO_FINISH),
+        ("zh", ["[happy]", "*smile* "], "", TOO_LONG),
+        ("zh", [""], "", TOO_LONG),
+        ("ja", ["こんにちは。||你好。\n"], "こんにちは。\n（你好。）", None),
+        ("ja", ["こんにちは。||你好。\n", "今日は、"], "こんにちは。\n（你好。）", TOO_LONG_TO_FINISH),
+        ("ja", ["[happy]"], "", TOO_LONG),
+    ],
+)
+def test_it_is_said_that_an_answer_was_too_long_only_when_something_is_missing(language_mode: str, tokens: list[str], kept: str, says: str | None) -> None:
+    text, _, events, calls = asyncio.run(_run_engine_scenario("openai_compat", tokens, language_mode=language_mode, stop_reason="length"))
+    assert text == kept and bool(calls) is bool(kept)
+    assert [v for k, v in events if k == "error"] == ([says] if says else [])
+
+
+@pytest.mark.parametrize(
+    ("say", "text", "kept", "spoken"),
+    [
+        ("zh", "推薦三個地方：\n1. 台北101\n2. 故宮博物院\n3. 士林夜", "推薦三個地方：\n1. 台北101\n2. 故宮博物院", ["推薦三個地方：", "1. 台北101", "2. 故宮博物院"]),
+        ("zh", "第一段已經說完了。\n\n第二段也已經說完了。然後第三", "第一段已經說完了。\n\n第二段也已經說完了。", ["第一段已經說完了。", "第二段也已經說完了。"]),
+        ("zh", "這是程式碼：\n```python\nprint('hi')\nfor i in ra", "這是程式碼：\n```python\nprint('hi')", ["這是程式碼：", "```python", "print('hi')"]),
+        ("zh", "好呀，聽我說。[happy]\n今天二十五度。[[1]](https://example.com/a)\n後天", "好呀，聽我說。\n今天二十五度。", ["好呀，聽我說。", "今天二十五度。"]),
+        ("en", "Here are three places:\n- Taipei 101\n- The museum\n- The night", "Here are three places:\n- Taipei 101\n- The museum", ["Here are three places:", "- Taipei 101", "- The museum"]),
+        ("ja", "おすすめは三つです。||推薦三個。\n一つ目は台北です。||第一個是台北。\n二つ目は||第二", "おすすめは三つです。\n（推薦三個。）\n一つ目は台北です。\n（第一個是台北。）", ["おすすめは三つです。", "一つ目は台北です。"]),
+        # the gesture was cut in two for the voice, so the end is not found in the whole
+        ("zh", "今天天氣很好喔，你說 *smile\nsoftly* 後天", "今天天氣很好喔，你說 *smile", ["今天天氣很好喔，", "你說 *smile"]),
+    ],
+)
+def test_the_lines_stay_when_the_unfinished_end_is_dropped(say: str, text: str, kept: str, spoken: list[str]) -> None:
+    """「台北101」 and 「2.」 became 「1012.」, on the page and for the model with the next question."""
+    callbacks, events = _make_recorder()
+    tts = _FakeOmlxTTS()
+
+    async def go() -> Any:
+        async with ReplyPipeline(callbacks=callbacks, profile=None, speech=Speech(say, "zh" if say == "ja" else say), synthesize_sentence=tts.synthesize_sentence, to_display=lambda text, *_: text) as reply:
+            for at in range(0, len(text), 3):
+                await reply.feed(text[at : at + 3])
+            return await reply.finish(stop_reason="length")
+
+    assert asyncio.run(go()).full_text == kept
+    assert [said for said, _ in tts.calls] == spoken
+    assert [v for k, v in events if k == "error"] == [TOO_LONG_TO_FINISH]
 
 
 def test_e7_xai_responses_incomplete_max_output_tokens_drops_unfinished_tail():
@@ -830,3 +1015,209 @@ def test_e7_xai_responses_incomplete_max_output_tokens_drops_unfinished_tail():
             await engine._http_client.aclose()
 
     asyncio.run(_run())
+
+
+SAID = {
+    "zh": ["今天的天氣很適合出門散步。", "我們去河邊看看那隻小貓吧。", "回家的路上買一杯熱可可。", "晚上記得早點上床睡覺喔。"],
+    "en": ["The weather is lovely for a walk.", "Let us look for the cat by the river.", "We can buy some cocoa on the way.", "Go to bed early tonight, please."],
+    "ja": ["今日はとてもいい天気ですね。", "川のそばの猫を見に行きましょう。", "帰りにココアを買いましょうか。", "早く寝てくださいね、また明日。"],
+}
+
+
+def _spoken(engine: str, say: str, silent: dict[str, Exception | None], *, acts: str = "") -> tuple[list[tuple[str, Any]], list[str]]:
+    """What the watch gets, and what the page is told, when these sentences make no sound."""
+    callbacks, events = _make_recorder()
+    told: list[str] = []
+
+    async def on_tts_error(message: str) -> None:
+        told.append(message)
+
+    async def voice(text: str, **_: Any) -> bytes:
+        why = silent.get(text.strip(), 0)
+        if why:
+            raise why
+        return b"" if why is None or text.strip() == acts else b"\x01\x00" * 240
+
+    callbacks = replace(callbacks, on_tts_error=on_tts_error)
+    lines = [f"{s}||{zh}\n" for s, zh in zip(SAID["ja"], SAID["zh"])] if say == "ja" else [s + (" " if say == "en" else "") for s in SAID[say]]
+    lines += [acts] if acts else []
+
+    async def pipeline() -> None:
+        async with ReplyPipeline(callbacks=callbacks, profile=None, speech=Speech(say, "zh" if say == "ja" else say), synthesize_sentence=voice, to_display=lambda text, *_: text) as reply:
+            for line in lines:
+                await reply.feed(line)
+            await reply.finish()
+
+    async def muse() -> None:
+        async def stream(_text: str, *, on_delta: Any, **_: Any) -> str:
+            for line in lines:
+                await on_delta(line)
+            return "".join(lines)
+
+        prof = ProfileManager().active_profile.model_copy(update={"language_mode": say})
+        made = MuseBridgeEngine(
+            lambda: GatewaySettings(dual_track_opencc=False, subtitle_language="zh-TW" if say == "ja" else "ui"),
+            SimpleNamespace(synthesize_sentence=voice),  # type: ignore[arg-type]
+            SimpleNamespace(stream_chat_turn=stream, status_dict=dict),  # type: ignore[arg-type]
+            profile_mgr=SimpleNamespace(active_profile=prof),  # type: ignore[arg-type]
+        )
+        await made.handle_text_turn("嗨", [], callbacks)
+
+    asyncio.run({"muse": muse, "pipeline": pipeline}[engine]())
+    return events, told
+
+
+@pytest.mark.parametrize("engine", ["pipeline", "muse"])
+@pytest.mark.parametrize("say", ["zh", "ja", "en"])
+@pytest.mark.parametrize(
+    ("silent", "shown"),
+    [
+        ([], ["0", "1", "2", "3"]),
+        ([1], ["0", "1", "12", "3"]),  # its words stay while the next one is spoken
+        ([0], ["01", "2", "3"]),  # with no sound before it there is nothing yet that could show it
+        ([0, 1], ["012", "3"]),
+        ([3], ["0", "1", "2", "3"]),
+        ([1, 2], ["0", "1", "12", "123"]),
+        ([0, 2], ["01", "2", "23"]),
+        ([0, 1, 2, 3], []),
+    ],
+)
+@pytest.mark.parametrize("given_up", [False, True])  # then only the first one fails, and the others are not even tried
+def test_a_sentence_that_could_not_be_spoken_is_shown(engine: str, say: str, silent: list[int], shown: list[str], given_up: bool) -> None:
+    away = httpx.ConnectError("")
+    events, told = _spoken(engine, say, {SAID[say][n]: None if given_up and n != silent[0] else away for n in silent})
+    words, between = SAID["zh" if say == "ja" else say], "" if say == "zh" else " "
+    assert [v.strip() for k, v in events if k == "audio_cue"] == [between.join(words[int(n)] for n in cue) for cue in shown]
+    sound = [k for k, _ in events if k.startswith("audio")]
+    fallback = [v for k, v in events if k == "watch_fallback_subtitle"]
+    if shown:
+        assert (sound[0], sound[-1]) == ("audio_start", "audio_end") and not fallback
+        assert told == (["部分內容沒有播放語音：無法連線到語音服務"] if silent else [])
+    else:
+        assert not sound and len(fallback) == 1 and told == ["語音合成失敗（仍已顯示字幕）：無法連線到語音服務"]
+    assert not [v for k, v in events if k == "error"] and events[-1] == ("status", "idle")
+
+
+LONG = {
+    "zh": ["今天下午三點左右會開始下雨所以出門的時候記得帶一把傘不然回來會淋濕喔。", "晚上的氣溫大概只有十五度所以外套也要記得穿上別像上次一樣又感冒了呀。", "如果要去夜市的話我會建議你搭捷運去因為停車場一到晚上就常常客滿了喔。", "明天早上就會放晴了到時候我們再一起去河邊散步順便看看那隻小貓好不好。"],
+    "en": ["It will start to rain at about three so please take an umbrella with you.", "Tonight it will be only fifteen degrees so wear a warm jacket or a scarf.", "Take the subway to the night market because the car park is always full.", "Tomorrow it will be sunny again and then we can walk along the river."],
+}
+
+
+@pytest.mark.parametrize("engine", ["pipeline", "muse"])
+@pytest.mark.parametrize("say", ["zh", "ja", "en"])
+@pytest.mark.parametrize(
+    ("silent", "shown"),
+    [
+        ([1], ["0", "1", "12", "3"]),  # there is room for two
+        ([1, 2], ["0", "1", "12", "3"]),
+        ([0, 1], ["2", "3"]),
+        ([1, 2, 3], ["0", "1", "12", "23"]),
+    ],
+)
+def test_the_sentence_that_is_spoken_is_shown_before_any_other(monkeypatch: pytest.MonkeyPatch, engine: str, say: str, silent: list[int], shown: list[str]) -> None:
+    """The watch cuts off the end of what it has no room for, and that is where it stood."""
+    monkeypatch.setitem(SAID, "zh", LONG["zh"])
+    monkeypatch.setitem(SAID, "en", LONG["en"])
+    events, told = _spoken(engine, say, {SAID[say][n]: httpx.ConnectError("") for n in silent})
+    words, between = SAID["zh" if say == "ja" else say], "" if say == "zh" else " "
+    assert [v.strip() for k, v in events if k == "audio_cue"] == [between.join(words[int(n)] for n in cue) for cue in shown]
+    assert told == ["部分內容沒有播放語音：無法連線到語音服務"]
+
+
+@pytest.mark.parametrize("engine", ["pipeline", "muse"])
+def test_an_action_does_not_take_the_place_of_words_without_sound(engine: str) -> None:
+    acts, words = "（揮揮手）", SAID["zh"]
+    events, _ = _spoken(engine, "zh", {words[3]: httpx.ConnectError("")}, acts=acts)
+    assert [v for k, v in events if k == "audio_cue"] == [*words, words[3] + acts]
+    events, _ = _spoken(engine, "zh", {words[2]: httpx.ConnectError("")}, acts=acts)
+    assert [v for k, v in events if k == "audio_cue"] == [words[0], words[1], words[2], words[2] + words[3], acts]
+
+
+def test_what_was_said_before_a_search_is_not_missed() -> None:
+    callbacks, events = _make_recorder()
+
+    async def voice(text: str, **_: Any) -> bytes:
+        if text == SAID["zh"][1]:
+            raise httpx.ConnectError("")
+        return b"\x01\x00" * 240
+
+    async def go() -> None:
+        async with ReplyPipeline(callbacks=callbacks, profile=None, speech=Speech("zh", "zh"), synthesize_sentence=voice, to_display=lambda text, *_: text) as reply:
+            for line in SAID["zh"][:2]:
+                await reply.feed(line)
+            await asyncio.sleep(0.05)
+            await reply.reset_for_tool_round()
+            await reply.feed(SAID["zh"][2])
+            await reply.finish()
+
+    asyncio.run(go())
+    assert [v for k, v in events if k == "audio_cue"] == SAID["zh"][:3]
+    assert not [v for k, v in events if k == "error"]
+
+
+@pytest.mark.parametrize("at", ["status", "audio_start", "audio_cue", "audio_chunk"])
+@pytest.mark.parametrize("heard", [True, False])  # whether the answer after the tool can be spoken
+def test_after_clear_audio_nothing_more_of_that_sentence_is_sent(at: str, heard: bool) -> None:
+    """It would still be heard, and without an end the watch would stay as it is while she speaks."""
+    callbacks, events = _make_recorder()
+    guess, answer = SAID["zh"][:2]
+    tell = getattr(callbacks, f"on_{at}")
+
+    async def voice(text: str, **_: Any) -> bytes:
+        if text == answer and not heard:
+            raise httpx.ConnectError("")
+        return b"\x01\x00" * 24000
+
+    async def go() -> None:
+        sending = asyncio.Event()
+
+        async def slow(what: Any) -> None:
+            await tell(what)
+            if not sending.is_set():
+                sending.set()
+                await asyncio.sleep(0.02)
+
+        async with ReplyPipeline(callbacks=replace(callbacks, **{f"on_{at}": slow}), profile=None, speech=Speech("zh", "zh"), synthesize_sentence=voice, to_display=lambda text, *_: text) as reply:
+            await reply.feed(guess)
+            await asyncio.wait_for(sending.wait(), 5)
+            await reply.reset_for_tool_round()
+            await asyncio.sleep(0.05)
+            events.append(("tool", None))
+            await reply.feed(answer)
+            await reply.finish()
+
+    asyncio.run(go())
+    sound = [k for k, _ in events if k.startswith(("audio", "clear")) or k in ("tool", "watch_fallback_subtitle")]
+    first = ["audio_start", "audio_cue", "audio_chunk"]
+    assert sound[: sound.index("tool")] == [*first[: first.index(at) + 1 if at in first else 0], "clear_audio"]
+    after = [k for k in sound[sound.index("tool") + 1 :] if k != "audio_chunk"]
+    assert after == (["audio_start", "audio_cue", "audio_end"] if heard else ["watch_fallback_subtitle"])
+
+
+def test_a_sentence_from_before_the_tool_can_fail_late() -> None:
+    """Nothing is missing from what is heard, so nobody is told that something was."""
+    callbacks, events = _make_recorder()
+    guess, answer = SAID["zh"][:2]
+
+    async def go() -> None:
+        asked, failing = asyncio.Event(), asyncio.Event()
+
+        async def voice(text: str, **_: Any) -> bytes:
+            if text == guess:
+                asked.set()
+                await failing.wait()
+                raise httpx.ConnectError("")
+            return b"\x01\x00" * 24000
+
+        async with ReplyPipeline(callbacks=callbacks, profile=None, speech=Speech("zh", "zh"), synthesize_sentence=voice, to_display=lambda text, *_: text) as reply:
+            await reply.feed(guess)
+            await asyncio.wait_for(asked.wait(), 5)
+            await reply.reset_for_tool_round()
+            failing.set()
+            await reply.feed(answer)
+            await reply.finish()
+
+    asyncio.run(go())
+    assert [v for k, v in events if k == "audio_cue"] == [answer]
+    assert not [v for k, v in events if k == "error"]

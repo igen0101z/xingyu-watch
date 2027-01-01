@@ -76,8 +76,8 @@ export const VoicesPart = {
     const canPickBackup = computed(() => store.config.backup_voice_provider === "openai_audio");
     const voicePickReq = computed(() => {
       if (picking.value === "backup") return { target: "backup" };
-      const customUrl = refModel.value?.voice_pipeline === "openai_audio" ? (refModel.value.voice_tts_base_url || refModel.value.voice_base_url || "") : "";
-      return { target: "primary", ...(customUrl ? { base_url: customUrl } : {}) };
+      const own = refModel.value?.voice_pipeline === "openai_audio"; // then the Gateway takes its address together with its key
+      return { target: "primary", ...(own ? { model_profile_id: refModel.value.id } : {}) };
     });
     const pickingCurrent = computed(() => form[`${lang.value}.${picking.value === "backup" ? "backup_voice" : "openai_voice"}`] || "");
 

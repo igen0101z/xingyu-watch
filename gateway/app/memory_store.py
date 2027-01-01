@@ -14,16 +14,17 @@ from typing import Any, Callable, Literal, TypeVar
 import httpx
 
 from . import config as _config_mod
-from .config import GatewaySettings, omlx_key_for
+from .config import GatewaySettings, max_pinned_memories, omlx_key_for
 from .embeddings import EmbeddingClient, batch_cosine_similarities
 from .lang import tr
 from .languages import language_of
-from .model_profiles import broken_off, ended_badly, error_in_stream, gemini_model_of, is_local_endpoint
+from .model_profiles import LLMHTTPError, broken_off, ended_badly, error_in_stream, gemini_model_of, is_local_endpoint, refused_for_content
 from .storage import (
     RateLimitedWarn,
     StoreUnavailableError,
     connect_sqlite,
     is_sqlite_corrupt_error,
+    key_in_use,
     quarantine_corrupt_sqlite,
     read_surviving_rows,
     restore_rows,
@@ -52,6 +53,37 @@ _NOT_NEGATION_RE = re.compile(
     r"[特分個个級级性類类區区差識识告]別|別[人的墅]|非[常洲]|未[來来]|不[錯错](?![過过])|差不多|忍不住|[了瞭]不起"
     r"|危ない|少ない|もったいない|かもしれ(?:ない|ません)|な(?:ければ|いと|くては)(?:なら|いけ)(?:ない|ません)"
 )
+# 「無糖」 is not 「有糖」. Everyday words with 「無」 that deny nothing do not count
+_WITHOUT_RE = re.compile(r"(?<!無時)無(?![論聊所線奈限比印敵辜駄]|數(?![學位據])|助(?![理學聽教手])|意[間中]|條件(?!錄)|尾熊|花果|人機|名指|微不至|時無|事に)")
+
+# Liking and disliking. Where they stand matters as well: in Chinese and English before what it is about, in Japanese after it.
+_ZH_LIKE = r"(?:喜[歡欢愛爱]|(?<![可戀恋親亲])[愛爱](?![情人心]))"
+_EN_LIKE = r"(?:(?:like|love)[sd]?|enjoy(?:s|ed)?|(?:fond|fan) of)\b"
+_DISLIKE_RE = re.compile(
+    rf"不(?:[太大很是再算]|真的?|[那這这怎][麼么]|\s)*{_ZH_LIKE}|[討讨][厭厌]|[厭厌][惡恶]|受不了"
+    rf"|(?:n['’]t|\b(?:not|never|no longer))\s+(?:(?:a|big|very|really|much|particularly|especially)\s+)*{_EN_LIKE}"
+    r"|\b(?:(?:dislike|hate)[sd]?|can(?:no|['’])?t stand)\b",
+    re.IGNORECASE,
+)
+_LIKE_RE = re.compile(rf"{_ZH_LIKE}|\b{_EN_LIKE}", re.IGNORECASE)
+_JA_DISLIKE_RE = re.compile(r"大?好き(?:じゃ|では|で|く)(?:な[いくか]|ありません)|(?<!好き)大?嫌い|苦手")
+_JA_LIKE_RE = re.compile(r"大?好き(?!嫌い)")
+_LIKES, _DISLIKES, _BEGINS, _ENDS = "\x01\x02\x03\x04"
+# What is said after one of these can be the opposite of what is said before it
+_BUT_RE = re.compile(
+    r"[，。！？,.!?；;…\n]|(?<=[\u3040-\u30ff])、|但是?|可是|然而|[卻却]|(?<![不一兩两幾几\d])只|けれど|けど|ので|(?:だ|です|[うくすつむる])が"
+    r"|\b(?:but|while|whereas|although|though|however|yet|only|because|so|since)\b"
+    r"|\band(?=\s+(?:(?:is|has|can|lives|works|eats|drinks|prefers|wants|needs|takes|uses|goes|plays|owns|keeps|gets|often|usually|always)"
+    r"|(?:\w+\s+)?(?:not?|never|cannot|\w+n['’]t))\b)",  # not "cats and dogs"
+    re.IGNORECASE,
+)
+# 「養」 in 「不養貓」, and both 「能」 and 「吃」 in 「不能吃蝦」
+_DENIED_VERB_RE = re.compile(r"[不沒未](?=([^\W\da-z過过]))(?:[有要能會会想敢]|可以)?([^\W\da-z過过])")
+_TE_RE = re.compile(r"[てで](?=[^てではが\W\d_]{1,8}[はが])")  # 「兄がいて姉はいない」
+_WORD_RE = re.compile(r"[a-z0-9]+|[\u3400-\u9fff\u3040-\u30ff]")
+_SMALL_WORDS = frozenset("主人我他她的了是很也都がはをにもでとのだすま") | frozenset(
+    "the user i he she they a an of to and or also is are was do does did his her their my it".split()
+)
 
 
 def runs_at_home(mp: Any, settings: GatewaySettings) -> bool:
@@ -67,6 +99,66 @@ def _extract_negation_markers(text: str) -> frozenset[str]:
     normalized = (text or "").replace("没", "沒").replace("别", "別")
     normalized = _NOT_NEGATION_RE.sub(" ", normalized)
     return frozenset([*_NEGATION_TOKEN_RE.findall(normalized), *(["not"] if _NOT_RE.search(normalized) else [])])
+
+
+def _claims(text: str, *, apart: bool = False) -> list[tuple[frozenset[str], set[str]]]:
+    """The parts of a memory: for each of them what denies it, and the words that it is about. To dislike something is to
+    deny that one likes it, in whatever words: 「不喜歡」 and 「討厭」 are the same. `apart`: what stands in front of a "not" is
+    a part of its own, as in 「喝茶不喝咖啡」 and unlike in 「花生不能吃」."""
+    said = _NOT_NEGATION_RE.sub(" ", (text or "").replace("没", "沒").replace("别", "別"))
+    for sign, before, after in ((_DISLIKES, _DISLIKE_RE, _JA_DISLIKE_RE), (_LIKES, _LIKE_RE, _JA_LIKE_RE)):
+        said = after.sub(sign + _ENDS, before.sub(_BEGINS + sign, said))
+    found = []
+    for part in _BUT_RE.split(_TE_RE.sub("\n", said) if apart else said):
+        for verb in {verb for found_verbs in _DENIED_VERB_RE.findall(part) for verb in found_verbs}:
+            if verb * 2 not in part:  # 「養狗不養貓」 are two, and 「不常常」 is not
+                part = re.sub(rf"(?<![不沒未])(?<![不沒未][有要能會会想敢])(?<!不可以){verb}", _BEGINS + verb, part)
+        part = _NEGATION_TOKEN_RE.sub(lambda m: _BEGINS + m.group(), part)
+        # What stands in front of the first one belongs to it, such as the subject. In Japanese it is what follows the last one.
+        denied: frozenset[str] = frozenset()
+        for piece in re.split(f"[{_BEGINS}{_ENDS}]", part if apart else part.replace(_BEGINS, "", 1)):
+            denied |= _extract_negation_markers(piece) | ({"dislike"} if _DISLIKES in piece else set())
+            words = _WORD_RE.findall(_NOT_RE.sub(" ", _NEGATION_TOKEN_RE.sub(" ", piece)).lower())
+            words = {w.rstrip("s") if len(w) > 3 else w for w in words if w not in _SMALL_WORDS}
+            if words:  # until there are any it goes on: 「不」 and 「討厭咖啡」 are one
+                found.append((denied, words))
+                denied = frozenset()
+        if denied:
+            found.append((denied, set()))
+    return found
+
+
+def _may_be_opposite(one: str, other: str) -> bool:
+    """Whether two memories that are alike deny different things. In doubt they do: two that say the same are no harm."""
+    my_text, their_text = (_dedup_key(text).replace("沒有", "沒").replace("不要", "不") for text in (one, other))
+    if my_text == their_text:  # 「沒有養貓」 and 「沒養貓」. When more is different, it is in doubt: 「不要加糖」 and 「不加糖就喝不下」
+        return False
+    if bool(_WITHOUT_RE.search(my_text)) != bool(_WITHOUT_RE.search(their_text)):
+        return True
+    mine, theirs = _claims(one), _claims(other)
+    if frozenset().union(*(d for d, _ in mine)) != frozenset().union(*(d for d, _ in theirs)):
+        return True
+
+    def only(text: str) -> tuple[set[str], set[str]]:
+        """The words that are only denied, and those that are only said."""
+        no, yes = set(), set()
+        for denied, words in _claims(text, apart=True):
+            (no if denied else yes).update(words)
+        return no - yes, yes - no
+
+    (my_no, my_yes), (their_no, their_yes) = only(one), only(other)
+    if my_no & their_yes and my_yes & their_no:
+        return True
+
+    def closest(words: set[str], parts: list[set[str]]) -> float:
+        return max((len(words & w) / (min(len(words), len(w)) or 1) for w in parts), default=-1)
+
+    return any(
+        closest(words, [w for d, w in there if d != denied]) >= closest(words, [w for d, w in there if d == denied])
+        for here, there in ((mine, theirs), (theirs, mine))
+        for denied, words in here
+        if denied
+    )
 
 
 def _extract_lexical_tokens(text: str) -> set[str]:
@@ -169,10 +261,12 @@ class _Answer(str):
 
 def _answer(text: str, reason: Any) -> _Answer:
     """`reason` is why the model stopped, in the words of its service."""
-    from .engines.reply_pipeline import is_length_truncated
+    from .engines.reply_pipeline import held_back, is_length_truncated
 
     if ended_badly(reason):
         raise broken_off()
+    if held_back(str(reason or "")):  # some say it with HTTP 200, and then what there is of the answer does not count either
+        raise LLMHTTPError(200, json.dumps({"error": {"code": "content_filter"}}))
     answer = _Answer(_THINKING_RE.sub("", text).strip())
     answer.cut = is_length_truncated(str(reason or ""))
     return answer
@@ -679,9 +773,8 @@ class MemoryStore:
                     for cand_idx in ranked_indices:
                         cand_row = cand_rows[cand_idx]
                         cand_sim = sims[cand_idx]
-                        cand_neg = _extract_negation_markers(str(cand_row["content"]))
                         # In 「不要，停下」 and 「不要停下」 only the pause tells what is not wanted
-                        if cand_neg != new_neg or (new_neg and _dedup_key(cand_row["content"]).replace(",", "") == new_key.replace(",", "")):
+                        if _may_be_opposite(clean, str(cand_row["content"])) or (new_neg and _dedup_key(cand_row["content"]).replace(",", "") == new_key.replace(",", "")):
                             logger.info(
                                 "Semantic dedup skipped due to negation mismatch (memory #%d, sim=%.3f, scope=%s)",
                                 int(cand_row["id"]),
@@ -946,6 +1039,10 @@ class MemoryStore:
                 "SELECT scope, COUNT(*) AS cnt FROM memories GROUP BY scope"
             ).fetchall()
             by_scope = {str(r["scope"]): int(r["cnt"]) for r in by_scope_rows}
+            core_by_scope = {
+                str(r["scope"]): int(r["cnt"])
+                for r in conn.execute("SELECT scope, COUNT(*) AS cnt FROM memories WHERE kind = 'core' GROUP BY scope")
+            }
             runs = {
                 str(r["profile_id"]): {"done_at": float(r["done_at"]), "failed_at": float(r["failed_at"]), "error": str(r["error"])}
                 for r in conn.execute("SELECT profile_id, done_at, failed_at, error FROM extract_runs")
@@ -957,6 +1054,7 @@ class MemoryStore:
                 "fts_enabled": self._fts_available,
                 "embedding_model": active_embedding_model,
                 "by_scope": by_scope,
+                "core_by_scope": core_by_scope,
                 "runs": runs,
             }
 
@@ -970,6 +1068,7 @@ class MemoryStore:
                 "fts_enabled": False,
                 "embedding_model": active_embedding_model,
                 "by_scope": {},
+                "core_by_scope": {},
                 "runs": {},
                 "degraded": True,
             },
@@ -993,21 +1092,27 @@ class MemoryStore:
             fallback=lambda: 0,
         )
 
+    def _visible(self, conn: sqlite3.Connection, pid: str, limit: int) -> tuple[list[dict[str, Any]], list[sqlite3.Row], int]:
+        """The pinned memories that go along, all the others in order, and how many places there are for those. However many
+        are pinned, some places are left: one of the others can be the very answer to what was asked."""
+        rows = conn.execute(
+            "SELECT id, scope, kind, content, importance, source, embedding, embedding_model, created_at, updated_at "
+            "FROM memories WHERE scope IN ('shared', ?) "
+            "ORDER BY CASE WHEN kind = 'core' THEN 0 ELSE 1 END, "
+            "CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC",
+            (pid, pid),
+        ).fetchall()
+        core = [self._row_to_dict(r) for r in rows if r["kind"] == "core"][: max_pinned_memories(limit)]
+        return core, [r for r in rows if r["kind"] != "core"], max(limit - len(core), min(8, limit // 3))
+
     def get_for_profile(self, profile_id: str, max_items: int = 24) -> list[dict[str, Any]]:
         """Fetch memories visible to `profile_id` ('shared' + character-specific), core-first."""
         pid = normalize_scope(profile_id)
         limit = max(1, min(int(max_items), 60))
 
         def _op(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            rows = conn.execute(
-                "SELECT id, scope, kind, content, importance, source, embedding, embedding_model, created_at, updated_at "
-                "FROM memories WHERE scope IN ('shared', ?) "
-                "ORDER BY CASE WHEN kind = 'core' THEN 0 ELSE 1 END, "
-                "CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC "
-                "LIMIT ?",
-                (pid, pid, limit),
-            ).fetchall()
-            return [self._row_to_dict(r) for r in rows]
+            core, note_rows, places = self._visible(conn, pid, limit)
+            return core + [self._row_to_dict(r) for r in note_rows[:places]]
 
         return self._run_db("get_for_profile", _op, fallback=list)
 
@@ -1219,24 +1324,7 @@ class MemoryStore:
             return self.get_for_profile(pid, max_items=limit)
 
         def _op(conn: sqlite3.Connection) -> list[dict[str, Any]]:
-            rows = conn.execute(
-                "SELECT id, scope, kind, content, importance, source, embedding, embedding_model, created_at, updated_at "
-                "FROM memories WHERE scope IN ('shared', ?) "
-                "ORDER BY CASE WHEN kind = 'core' THEN 0 ELSE 1 END, "
-                "CASE WHEN scope = ? THEN 0 ELSE 1 END, importance DESC, updated_at DESC",
-                (pid, pid),
-            ).fetchall()
-            if not rows:
-                return []
-
-            core_rows = [r for r in rows if r["kind"] == "core"]
-            note_rows = [r for r in rows if r["kind"] != "core"]
-
-            selected_core = [self._row_to_dict(r) for r in core_rows[:limit]]
-            rem_slots = max(0, limit - len(selected_core))
-            if rem_slots <= 0 or not note_rows:
-                return selected_core
-
+            selected_core, note_rows, rem_slots = self._visible(conn, pid, limit)
             if len(note_rows) <= rem_slots:
                 return selected_core + [self._row_to_dict(r) for r in note_rows]
 
@@ -1297,12 +1385,28 @@ _EXTRACT_CONTEXT_MSGS = 2
 _ONE_SENTENCE = {"zh-CN": "精簡簡體中文單句（10~40字）", "en": "one concise sentence in English (at most 25 words)"}
 
 
+def _may_ask_again(resp: httpx.Response) -> bool:
+    """Whether another form of the same request can help. Not when it is about the content: that would only be sent once more."""
+    return resp.status_code in (400, 422) and not refused_for_content(resp.text)
+
+
+def _refused_by_its_rules(exc: BaseException) -> bool:
+    """The service says that this is about the content. So it does work, however many parts it refuses one after the other."""
+    from .engines.reply_pipeline import blocked_by_gemini
+
+    said = exc.response.text if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "body", "")
+    if isinstance(said, dict):  # from Google's package
+        error = said.get("error")
+        return isinstance(error, dict) and blocked_by_gemini(error.get("code"))
+    return isinstance(said, str) and refused_for_content(said)
+
+
 def _text_was_refused(exc: BaseException) -> bool:
     """The model service works but does not take this text (content rules, too long). Asking again changes nothing."""
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status is None:
         status = getattr(exc, "status_code", None) or getattr(exc, "code", None)
-    return status in (400, 413, 422)
+    return status in (400, 413, 422) or _refused_by_its_rules(exc)  # OpenRouter and xAI: with 403, as if the key was wrong
 
 
 class MemoryExtractor:
@@ -1473,6 +1577,7 @@ class MemoryExtractor:
         headers = {"Content-Type": "application/json"}
         if api_key and api_key != "not-needed":
             headers["Authorization"] = f"Bearer {api_key}"
+            key_in_use.set(api_key)
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
@@ -1489,7 +1594,7 @@ class MemoryExtractor:
         payload.update(think_fields)
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
             resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
-            if resp.status_code in (400, 422) and think_fields:
+            if think_fields and _may_ask_again(resp):
                 for k in think_fields:
                     payload.pop(k, None)
                 resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
@@ -1504,6 +1609,7 @@ class MemoryExtractor:
         api_key = (getattr(mp, "llm_api_key", "") if mp_is_gem else "").strip() or s.gemini_api_key.strip()
         if not api_key:
             raise RuntimeError(tr("尚未設定 Gemini API Key"))
+        key_in_use.set(api_key)
         model = gemini_model_of(mp, s)
         if not model:
             raise RuntimeError(tr("尚未選擇 Gemini 對話模型"))
@@ -1575,6 +1681,7 @@ class MemoryExtractor:
         headers = {"Content-Type": "application/json"}
         if api_key and api_key != "not-needed":
             headers["Authorization"] = f"Bearer {api_key}"
+            key_in_use.set(api_key)
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": prompt}],
@@ -1592,20 +1699,20 @@ class MemoryExtractor:
         payload.update(think_fields)
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
             resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
-            refused_limit = rejected_limit_field(payload, resp.text) if resp.status_code in (400, 422) else ""
+            refused_limit = rejected_limit_field(payload, resp.text) if _may_ask_again(resp) else ""
             if refused_limit:
                 rename_limit_field(payload, refused_limit)
                 resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
-            if resp.status_code in (400, 422) and rejects_temperature(payload, resp.text):
+            if _may_ask_again(resp) and rejects_temperature(payload, resp.text):
                 payload.pop("temperature", None)
                 resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
-            if resp.status_code in (400, 422) and think_fields:
+            if think_fields and _may_ask_again(resp):
                 for k in think_fields:
                     payload.pop(k, None)
                 if is_openai_official(base, preset):
                     payload[reply_limit_field(base, preset)] = THINKING_REPLY_LIMIT
                 resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
-            if resp.status_code in (400, 422) and "temperature" in payload:
+            if "temperature" in payload and _may_ask_again(resp):
                 payload.pop("temperature", None)
                 resp = await client.post(f"{base}/chat/completions", headers=headers, json=payload)
             resp.raise_for_status()
@@ -1642,6 +1749,7 @@ class MemoryExtractor:
         model = (getattr(mp, "llm_model", "") or "").strip()
         if not api_key or not model:
             raise RuntimeError(tr("尚未選擇 Anthropic 對話模型或 API Key"))
+        key_in_use.set(api_key)
         base = normalize_anthropic_base_url(getattr(mp, "llm_base_url", ""))
         headers = {
             "x-api-key": api_key,
@@ -1658,11 +1766,11 @@ class MemoryExtractor:
             payload["temperature"] = 0.1
         async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0)) as client:
             resp = await client.post(f"{base}/v1/messages", headers=headers, json=payload)
-            if resp.status_code == 400 and "thinking" in payload:
+            if "thinking" in payload and _may_ask_again(resp):
                 payload.pop("thinking", None)
                 payload["max_tokens"] = 1200
                 resp = await client.post(f"{base}/v1/messages", headers=headers, json=payload)
-            if resp.status_code == 400 and "temperature" in payload:
+            if "temperature" in payload and _may_ask_again(resp):
                 payload.pop("temperature", None)
                 resp = await client.post(f"{base}/v1/messages", headers=headers, json=payload)
             resp.raise_for_status()
@@ -1863,10 +1971,12 @@ class MemoryExtractor:
             start_gen = self._schedule_gen.get(profile_id, 0)
             history = self._get_history(profile_id)
             relevant = [m for m in history if m.get("role") in ("user", "assistant") and str(m.get("text") or "").strip()]
+            read = self._first_unread(profile_id, relevant)  # among all of them: what was refused can be the last one that was read
+            start_idx = sum(not m.get("refused") for m in relevant[:read])
+            relevant = [m for m in relevant if not m.get("refused")]
             if len(relevant) < 2:
                 return {"ok": True, "added": [], "reason": tr("目前沒有可整理的對話")}
 
-            start_idx = self._first_unread(profile_id, relevant)
             if start_idx >= len(relevant):
                 if not force:
                     return {"ok": True, "added": [], "reason": tr("無新對話")}
@@ -1902,12 +2012,18 @@ class MemoryExtractor:
                 """Whether it was switched off meanwhile. Whoever started it by hand does not need the automatic one (C-66)."""
                 return was_on and not self._get_settings().memory_enabled if force else not self._wanted()
 
+            read_now = {m.get("id") for m in relevant}
+
+            def refused_since() -> bool:
+                """The last question can still be refused while this is going on. The next run leaves it out (C-61)."""
+                return any(m.get("refused") and m.get("id") in read_now for m in self._get_history(profile_id))
+
             added: list[dict[str, Any]] = []
             merged: list[dict[str, Any]] = []
             batches_completed = 0
             interrupted = False
             refused: Exception | None = None  # why what comes before this batch is not read: left out if the model manages this one
-            turned_down = False  # the last one that was asked for was refused by the service
+            turned_down = False  # the last one that was asked for was refused by the service, and nobody knows whether that is about the text
 
             async def _notify_batch(batch_added: list[dict[str, Any]], batch_merged: list[dict[str, Any]]) -> dict[str, Any]:
                 active_emb_key = self._embedder.active_model_key(s) if self._embedder is not None else ""
@@ -1927,6 +2043,10 @@ class MemoryExtractor:
                 return cur_stats
 
             def _failed(exc: Exception) -> dict[str, Any]:
+                if not self._store.extract_progress(profile_id) and self._get_profile(profile_id) is not None:
+                    # Where it began: without a record, the next start of the program would only read the last few messages
+                    before = str(relevant[start_idx - 1].get("id") or "") if start_idx else ""
+                    self._store.save_extract_progress(profile_id, before or "none")
                 active_emb_key = self._embedder.active_model_key(s) if self._embedder is not None else ""
                 return {
                     "ok": False,
@@ -1938,7 +2058,7 @@ class MemoryExtractor:
                 }
 
             for offset in range(start_idx, len(relevant), _EXTRACT_BATCH_SIZE):
-                if stopped() or (not force and self._schedule_gen.get(profile_id, 0) != start_gen):
+                if stopped() or refused_since() or (not force and self._schedule_gen.get(profile_id, 0) != start_gen):
                     interrupted = True
                     break
                 if offset > start_idx:  # she or the model can have been deleted, or another one chosen, while it was reading (C-66)
@@ -1999,10 +2119,11 @@ class MemoryExtractor:
                         batches_completed + 1,
                         what_failed(exc),
                     )
-                    if not turned_down and _text_was_refused(exc):
+                    by_its_rules = _refused_by_its_rules(exc)
+                    if by_its_rules or (not turned_down and _text_was_refused(exc)):
                         # The same text would be refused every time and nothing after it would ever be read.
                         # Try the next batch: if the model takes that one, the refused one is left out for good.
-                        refused, turned_down = exc, True
+                        refused, turned_down = exc, not by_its_rules
                         continue
                     return _failed(exc)
                 turned_down = False
@@ -2031,7 +2152,9 @@ class MemoryExtractor:
                         return "deleted"  # her memories went with her
                     if self.was_cleared(profile_id, batch_last_id):
                         return "cleared"
-                    return "switched off" if stopped() else ""  # then it stays unread
+                    if refused_since():
+                        return "refused"  # then it stays unread, as when it was
+                    return "switched off" if stopped() else ""
 
                 emb_blobs: list[bytes | None] = [None] * len(candidates)
                 emb_model = ""
@@ -2105,6 +2228,10 @@ class MemoryExtractor:
             return res_dict
 
 
+_SUMMARY_PART_SIZE = 24  # messages in one request
+_SUMMARY_PARTS_AT_ONCE = 10  # more than a conversation can have, which is kept to 120 messages
+
+
 class ContextSummarizer:
     """Background rolling short-term conversation summarizer.
 
@@ -2131,6 +2258,14 @@ class ContextSummarizer:
         self._debounce_sec = max(0.5, float(debounce_sec))
         self._pending_tasks: dict[str, asyncio.Task] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._refused: dict[tuple[str, str, str], dict[str, bool]] = {}
+
+    def _refused_so_far(self, profile_id: str) -> dict[str, bool]:
+        """The messages in parts that the model in use has refused, and whether its content rules said so. Another model may take
+        them. They wait for a batch of new ones: asking again after every answer changes nothing."""
+        prof = self._get_profile(profile_id)
+        provider, mp = self._extractor._resolve_extraction_target(prof, char_mp=self._extractor._resolve_model_profile(prof))
+        return self._refused.setdefault((profile_id, provider, str(getattr(mp, "llm_model", "") or "")), {})
 
     def _lock_for(self, profile_id: str) -> asyncio.Lock:
         lock = self._locks.get(profile_id)
@@ -2146,6 +2281,9 @@ class ContextSummarizer:
             return
         overflow, _ = self._hub.get_overflow_for_summary(profile_id, keep_turns=keep_turns)
         if len(overflow) < self._batch_messages:
+            return
+        refused = self._refused_so_far(profile_id)
+        if sum(m["id"] not in refused for m in overflow) < self._batch_messages:
             return
         try:
             loop = asyncio.get_running_loop()
@@ -2186,7 +2324,7 @@ class ContextSummarizer:
         overflow_msgs: list[dict[str, Any]],
     ) -> str:
         convo_lines: list[str] = []
-        for m in overflow_msgs[-24:]:
+        for m in overflow_msgs:
             who = "主人" if m.get("role") == "user" else (profile_name or "夥伴")
             txt = str(m.get("text") or "").strip().replace("\n", " ")
             if txt:
@@ -2214,55 +2352,83 @@ class ContextSummarizer:
         keep_turns: int = 12,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Fold overflowed conversation messages into the profile's rolling short-term summary."""
+        """Fold overflowed conversation messages into the profile's rolling short-term summary: the oldest first, as many as
+        go into one request, then the next ones, until fewer than a batch is left or something goes wrong. Each part is saved
+        as soon as it is done, so this can be stopped at any moment. What the model refuses is left out once it takes a later part."""
         async with self._lock_for(profile_id):
-            overflow, prev_summary = self._hub.get_overflow_for_summary(profile_id, keep_turns=keep_turns)
-            if not overflow:
-                return {"ok": True, "updated": False, "reason": tr("目前對話尚未超過上下文視窗")}
-            if not force and len(overflow) < self._batch_messages:
-                return {
-                    "ok": True,
-                    "updated": False,
-                    "reason": tr("累積溢出 {n}/{batch_messages} 則，暫緩更新以維持快取命中", n=len(overflow), batch_messages=self._batch_messages),
-                }
-            prof = self._get_profile(profile_id)
-            prof_name = getattr(prof, "name", profile_id) if prof is not None else profile_id
-            prompt = self._build_summary_prompt(prof_name, prev_summary, overflow)
-            try:
-                raw, provider = await self._extractor.call_lightweight_llm(prompt, profile_id=profile_id)
-            except Exception as exc:
-                logger.warning("Context summary via extractor failed (%s): %s", profile_id, what_failed(exc))
-                return {"ok": False, "updated": False, "error": str(exc)}
-            if provider == "skip":
-                logger.info("Context summary skipped for %s: model not selected", profile_id)
-                return {"ok": True, "updated": False, "skipped": True, "reason": tr("尚未選擇模型，略過前情提要")}
+            was_on = getattr(self._get_settings(), "context_summary_enabled", True)
 
-            clean = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", (raw or "").strip()).strip()
-            clean = re.sub(r"\s*\n+\s*", " ", clean).strip()
-            s = self._get_settings()
-            if clean and s.dual_track_opencc and converter.available:
-                clean = converter.to_tw_display(clean)
-            if not clean:
-                return {"ok": False, "updated": False, "error": tr("模型未回傳有效摘要")}
+            def switched_off() -> bool:  # while the model was writing
+                return (was_on or not force) and not getattr(self._get_settings(), "context_summary_enabled", True)
 
-            if prof is not None and self._get_profile(profile_id) is None:
-                return {"ok": True, "updated": False, "reason": tr("角色已經刪除")}
-            if not force and not getattr(s, "context_summary_enabled", True):
-                return {"ok": True, "updated": False}  # switched off while the model was writing
-            last_id = str(overflow[-1].get("id") or "")
-            if self._extractor.was_cleared(profile_id, last_id):
-                return {"ok": True, "updated": False, "reason": tr("對話已清空")}
-            saved = self._hub.set_session_summary(
-                profile_id,
-                clean[:450],
-                summarized_up_to_id=last_id,
-                added_count=len(overflow),
-            )
-            logger.info(
-                "Updated rolling context summary for %s (+%d msgs, total=%d) via %s",
-                profile_id,
-                len(overflow),
-                saved.get("summarized_count", 0),
-                provider,
-            )
-            return {"ok": True, "updated": True, "provider": provider, "summary_state": saved}
+            done: dict[str, Any] = {}  # about the last part that was saved
+            failed: dict[str, Any] = {}  # about the last one, if it was refused
+            turned_down = False  # it was, and nobody knows whether that is about the text
+            refused = self._refused_so_far(profile_id)
+            for msg_id in [i for i, by_its_rules in refused.items() if force or not by_its_rules]:
+                del refused[msg_id]  # by hand all of it is tried again
+            for _ in range(_SUMMARY_PARTS_AT_ONCE):
+                refused = self._refused_so_far(profile_id)  # somebody can choose another model meanwhile
+                overflow, prev_summary = self._hub.get_overflow_for_summary(profile_id, keep_turns=keep_turns)
+                waiting = [m for m in overflow if m["id"] not in refused]
+                if not waiting or (not force and len(waiting) < self._batch_messages):
+                    if done or failed:
+                        break
+                    if not overflow:
+                        return {"ok": True, "updated": False, "reason": tr("目前對話尚未超過上下文視窗")}
+                    return {
+                        "ok": True,
+                        "updated": False,
+                        "reason": tr("累積溢出 {n}/{batch_messages} 則，暫緩更新以維持快取命中", n=len(waiting), batch_messages=self._batch_messages),
+                    }
+                part = waiting[:_SUMMARY_PART_SIZE]
+                prof = self._get_profile(profile_id)
+                prof_name = getattr(prof, "name", profile_id) if prof is not None else profile_id
+                prompt = self._build_summary_prompt(prof_name, prev_summary, part)
+                try:
+                    raw, provider = await self._extractor.call_lightweight_llm(prompt, profile_id=profile_id)
+                except Exception as exc:
+                    logger.warning("Context summary via extractor failed (%s): %s", profile_id, what_failed(exc))
+                    failed = {"ok": False, "error": str(exc)}
+                    by_its_rules = _refused_by_its_rules(exc)
+                    if by_its_rules or _text_was_refused(exc):
+                        refused.update({m["id"]: by_its_rules for m in (waiting if turned_down and not by_its_rules else part)})
+                        if (by_its_rules or not turned_down) and not switched_off():
+                            turned_down = not by_its_rules
+                            continue
+                    return {"updated": False, **done, **failed}
+                if provider == "skip":
+                    logger.info("Context summary skipped for %s: model not selected", profile_id)
+                    return done or {"ok": True, "updated": False, "skipped": True, "reason": tr("尚未選擇模型，略過前情提要")}
+
+                clean = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", (raw or "").strip()).strip()
+                clean = re.sub(r"\s*\n+\s*", " ", clean).strip()
+                s = self._get_settings()
+                if clean and s.dual_track_opencc and converter.available:
+                    clean = converter.to_tw_display(clean)
+                if not clean:
+                    return {"updated": False, **done, "ok": False, "error": tr("模型未回傳有效摘要")}
+
+                if prof is not None and self._get_profile(profile_id) is None:
+                    return {"ok": True, "updated": False, "reason": tr("角色已經刪除")}
+                if switched_off():
+                    return done or {"ok": True, "updated": False}
+                last_id = str(part[-1].get("id") or "")
+                if self._extractor.was_cleared(profile_id, last_id):
+                    return {"ok": True, "updated": False, "reason": tr("對話已清空")}
+                saved = self._hub.set_session_summary(
+                    profile_id,
+                    clean[:450],
+                    summarized_up_to_id=last_id,
+                    added_count=len(part),
+                )
+                logger.info(
+                    "Updated rolling context summary for %s (+%d msgs, total=%d) via %s",
+                    profile_id,
+                    len(part),
+                    saved.get("summarized_count", 0),
+                    provider,
+                )
+                done, failed, turned_down = {"ok": True, "updated": True, "provider": provider, "summary_state": saved}, {}, False
+                refused.clear()
+            return {"updated": False, **done, **failed}

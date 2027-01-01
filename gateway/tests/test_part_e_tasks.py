@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 
 from app.config import GatewaySettings
 from app.engines.anthropic_engine import (
@@ -369,6 +370,120 @@ def test_e5_everyday_words_with_a_negation_character_are_not_negations():
     ]
     for a, b in opposite:
         assert _extract_negation_markers(a) != _extract_negation_markers(b), (a, b)
+
+
+OPPOSITE = [  # both are kept: who loses a memory does not notice
+    ("主人喜歡喝咖啡", "主人討厭喝咖啡"),
+    ("主人喜歡喝咖啡", "主人不愛喝咖啡"),
+    ("主人愛喝咖啡", "主人受不了咖啡"),
+    ("主人喜欢喝咖啡", "主人讨厌喝咖啡"),
+    ("主人不討厭咖啡", "主人討厭咖啡"),
+    ("主人不討厭咖啡", "主人喜歡咖啡"),
+    ("主人沒有喜歡的歌手", "主人不喜歡歌手"),
+    # as many that deny something, in another place
+    ("主人不喜歡狗，喜歡貓", "主人喜歡狗，不喜歡貓"),
+    ("主人不喜歡狗、喜歡貓", "主人喜歡狗、不喜歡貓"),
+    ("主人喜歡狗討厭貓", "主人喜歡貓討厭狗"),
+    ("主人討厭狗但喜歡貓", "主人喜歡狗但討厭貓"),
+    ("狗喜歡，貓不喜歡", "貓喜歡，狗不喜歡"),
+    ("主人喜歡喝咖啡，不喜歡喝茶", "主人喜歡喝茶，不喜歡喝咖啡"),
+    ("主人養狗，沒養貓", "主人沒養狗，養貓"),
+    ("主人養狗不養貓", "主人不養狗養貓"),
+    ("主人有車沒有房", "主人沒有車有房"),
+    ("主人可以吃蝦，不能吃蟹", "主人不能吃蝦，可以吃蟹"),
+    ("主人不碰咖啡只喝茶", "主人只喝咖啡不碰茶"),
+    ("主人會吃牛肉不吃蝦子", "主人不能吃牛肉可以吃蝦子"),
+    ("The user likes coffee", "The user dislikes coffee"),
+    ("The user loves coffee", "The user can’t stand coffee"),
+    ("The user likes cats but hates dogs", "The user likes dogs but hates cats"),
+    ("The user doesn't like cats, but likes dogs.", "The user likes cats, but doesn't like dogs."),
+    ("The user eats meat and doesn't drink milk", "The user doesn't eat meat and drinks milk"),
+    ("ご主人様はコーヒーが好き", "ご主人様はコーヒーが嫌い"),
+    ("ご主人様はコーヒーが好き", "ご主人様はコーヒーが苦手"),
+    ("犬が好きで、猫が嫌い", "猫が好きで、犬が嫌い"),
+    ("犬は好きだが猫は好きじゃない", "猫は好きだが犬は好きじゃない"),
+    ("お茶は飲むけど、コーヒーは飲まない", "コーヒーは飲むけど、お茶は飲まない"),
+    ("ご主人様は兄がいて姉はいない", "ご主人様は姉がいて兄はいない"),
+    ("犬を飼っていて猫は飼っていない", "猫を飼っていて犬は飼っていない"),
+    ("月曜は休みで火曜は休みではない", "火曜は休みで月曜は休みではない"),
+    # with the same words at the end, or in front of the "not"
+    ("The user takes milk but no sugar in coffee", "The user takes sugar but no milk in coffee"),
+    ("主人想喝熱的不要冰的", "主人想喝冰的不要熱的"),
+    ("主人喝茶不碰咖啡", "主人喝咖啡不碰茶"),
+    ("主人對咖啡過敏，對茶不過敏", "主人對茶過敏對咖啡不過敏"),
+    ("主人喜歡東京，不喜歡京都的東西", "主人喜歡京都，不喜歡東京的東西"),
+    # 「無」 is a "not" as well
+    ("主人喜歡喝無糖綠茶", "主人喜歡喝有糖綠茶"),
+    ("主人喝无糖绿茶", "主人喝加糖绿茶"),
+    ("主人無過敏史", "主人有過敏史"),
+    ("主人無法喝牛奶", "主人可以喝牛奶"),
+    ("主人上班時無法接電話", "主人上班時可以接電話"),
+    ("主人家裡只有無糖豆漿", "主人家裡只有含糖豆漿"),
+    ("主人無數學基礎", "主人有數學基礎"),
+    ("主人無助理", "主人有助理"),
+    ("ご主人様は無糖コーヒーを飲む", "ご主人様は加糖コーヒーを飲む"),
+    # 「沒有」 is 「沒」, but what is around them has to be the same too
+    ("主人不要加糖", "主人不加糖就喝不下"),
+    ("主人不要別人幫忙", "主人不幫忙別人"),
+    ("主人跟爸爸沒有聯絡，跟媽媽有", "主人跟媽媽沒聯絡，跟爸爸有"),
+    ("主人比較喜歡貓，沒那麼喜歡狗", "主人比較喜歡狗，沒有那麼喜歡貓"),
+]
+ALIKE = [
+    ("主人不喜歡咖啡", "主人討厭咖啡"),
+    ("主人不喜歡喝咖啡", "主人不愛喝咖啡"),
+    ("主人不特別喜歡喝咖啡", "主人不喜歡喝咖啡"),
+    ("主人喜歡喝咖啡", "主人常喝咖啡"),
+    ("主人喜歡喝無糖綠茶", "主人愛喝無糖綠茶"),
+    ("主人養了一隻可愛的貓", "主人養了一隻貓"),
+    ("主人不喜歡狗，喜歡貓", "主人喜歡貓，討厭狗"),
+    ("狗喜歡，貓不喜歡", "主人喜歡狗，不喜歡貓"),
+    ("主人不喝咖啡，住在台北", "主人住在台北，不喝咖啡"),
+    ("主人養狗不養貓", "主人不養貓，養狗"),
+    ("主人不能吃花生", "主人花生不能吃"),
+    ("主人不能吃蝦子不吃羊肉", "主人不吃羊肉不吃蝦子"),
+    ("主人沒有養貓，也不喝咖啡", "主人沒有養貓也不太喝咖啡"),
+    ("主人不常喝咖啡", "主人不常常喝咖啡"),
+    ("主人不只喜歡咖啡，也喜歡茶", "主人不只喜歡咖啡，也愛喝茶"),
+    ("主人沒有養貓", "主人沒養貓"),
+    ("主人没有养猫。", "主人沒養貓"),
+    ("主人漢堡不要加香菜，因為怕味道", "主人漢堡不加香菜，因為怕味道"),
+    ("主人無聊時會滑手機", "主人閒著時會滑手機"),
+    ("主人无论多忙都会吃早餐", "主人再忙都會吃早餐"),
+    ("主人用無線耳機聽音樂", "主人平常用耳機聽音樂"),
+    ("主人無時無刻都在聽音樂", "主人隨時都在聽音樂"),
+    ("主人對午餐無所謂", "主人對午餐隨便都好"),
+    ("主人喜歡無尾熊", "主人很喜歡無尾熊玩偶"),
+    ("主人去過動物園看無尾熊", "主人去過動物園看動物"),
+    ("主人收集無數模型", "主人收集很多模型"),
+    ("主人對狗毛無條件喜歡", "主人對狗毛很喜歡"),
+    ("The user dislikes coffee", "The user doesn't like coffee"),
+    ("The user likes dogs and hates cats", "The user doesn't like cats but loves dogs"),
+    ("The user does not eat meat or fish", "The user doesn't eat meat and fish"),
+    ("The user is vegetarian and does not eat meat", "The user does not eat meat and is vegetarian"),
+    ("ご主人様はコーヒーが嫌い", "ご主人様はコーヒーが好きじゃない"),
+    ("好きなかき氷はいちご", "ご主人様の好きなかき氷はいちご"),
+    ("犬が好きで、猫が嫌い", "猫が苦手で、犬が大好き"),
+    ("The user doesn't eat meat because they are vegetarian", "The user is vegetarian and doesn't eat meat"),
+    ("The user doesn't own a car and takes the train to work", "The user takes the train to work and doesn't own a car"),
+    ("ご主人様は電車通勤で、車を持っていない", "ご主人様は車を持っていないので電車で通勤している"),
+]
+
+
+@pytest.mark.parametrize(("one", "other", "together"), [(*pair, False) for pair in OPPOSITE] + [(*pair, True) for pair in ALIKE])
+def test_e5_what_is_liked_and_what_is_not(tmp_path, one, other, together):
+    """E-5: 「喜歡」 and 「討厭」 have no "not" in them, and a "not" belongs to what stands beside it."""
+    from app.embeddings import pack_embedding
+    from app.memory_store import MemoryStore
+
+    alike = {"source": "auto", "embedding": pack_embedding([1.0, 0.0]), "embedding_model": "omlx:test", "semantic_dedup_threshold": 0.86}
+    for n, (first, second) in enumerate(((one, other), (other, one))):
+        store = MemoryStore(db_path=tmp_path / f"{n}.db")
+        store.add_memory(first, **alike)
+        _, is_new = store.add_memory(second, **alike)
+        assert is_new is not together
+        kept = {m["content"] for m in store.list_memories()}
+        assert len(kept) == 1 if together else kept == {first, second}
+        assert [store.add_memory(text, **alike)[1] for text in kept] == [False] * len(kept)  # the very same is never there twice
 
 
 def test_e10_time_annotation_and_gap_notice_never_mutate_history():

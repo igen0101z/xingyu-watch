@@ -18,7 +18,7 @@ import { L } from "../lang/index.js";
 import { onStage, stageMode } from "../look.js";
 import { mic, voice } from "../sound.js";
 import { active, bondOf, store, watchNow } from "../store.js";
-import { startOver, stopListening, talk } from "../talk.js";
+import { leaveMic, startOver, talk } from "../talk.js";
 
 export const ChatPage = {
   components: { About, ChatMenu, Composer, Feed, Language, People, Pop, Portrait, Readings, Seen, Sky, Stage },
@@ -28,7 +28,7 @@ export const ChatPage = {
     const drawn = computed(() => hasDrawing(active.value));
     const stage = computed(() => stageMode.value && drawn.value);
     onActivated(() => { here.value = true; });
-    onDeactivated(() => { here.value = false; stopListening(); }); // no other page shows that the microphone is on
+    onDeactivated(() => { here.value = false; leaveMic(); }); // no other page shows that the microphone is on
     watchEffect(() => { onStage.value = here.value && stage.value; });
     onBeforeUnmount(() => { onStage.value = false; });
 

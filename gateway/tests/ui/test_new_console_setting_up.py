@@ -61,6 +61,28 @@ def test_a_model_on_the_computer_that_runs_docker(make_server, open_page) -> Non
         expect(address).to_have_value("https://api.deepseek.com/v1")
 
 
+def test_the_shared_omlx_on_the_computer_that_runs_docker(make_server, open_page) -> None:
+    """In Docker it was looked for in the container, and the pages of the models did not say so."""
+    before = "http://127.0.0.1:8000/v1"  # kept by an installation from before
+    for env, usual, wrong in (({}, before, ()), ({"WATCHBOT_IN_CONTAINER": "1"}, "http://host.docker.internal:8000/v1", (before,)), ({"WATCHBOT_IN_CONTAINER": "1", "OMLX_BASE_URL": before}, before, ("", before))):
+        page = open_page(make_server(**env), "settings/voice")
+        expect(page.get_by_label("oMLX 網址")).to_have_value(usual)
+        page.evaluate("location.hash = '#settings/model/qwen'")
+        page.get_by_role("button", name="新增模型").click()
+        new = page.get_by_role("dialog", name="新增模型")
+        new.get_by_role("button", name="oMLX").click()
+        for place in (new, page.locator("section.group").filter(has=page.get_by_role("heading", name="連線"))):
+            expect(place.get_by_label("網址")).to_have_value("")  # the shared one
+            for address in ("", before, "http://host.docker.internal:8000/v1", "http://192.168.1.20:8000/v1"):
+                place.get_by_label("網址").fill(address)
+                if address in wrong:
+                    expect(place).to_contain_text("127.0.0.1 在 Docker 中代表容器本身。")
+                else:
+                    expect(place).not_to_contain_text(re.compile("代表|若無法連線"))
+            if place is new:
+                new.get_by_role("button", name="取消").click()
+
+
 def test_the_page_and_the_gateway_agree_on_who_gets_a_key(server, open_page) -> None:
     """Or the page says that a key is kept, and it is gone after saving; or the other way round."""
     from app.model_profiles import ModelProfileManager

@@ -139,6 +139,15 @@ object WatchConsoleTheme {
         return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
     }
 
+    /** The same colour, with [alpha] of 255. */
+    fun seeThrough(color: Int, alpha: Int): Int = (alpha shl 24) or (color and 0xFFFFFF)
+
+    /** The box for words that the watch says, over the drawing: the colour of the button to talk, but a little less of the drawing shows through. */
+    fun boxColor(colors: Palette): Int = seeThrough(colors.sel, 224)
+
+    /** The words in that box. */
+    fun boxText(colors: Palette): Int = lighter(colors.onSel, 0.5f)
+
     fun firstCharacterOf(name: String?): String {
         val trimmed = name?.trim().orEmpty()
         if (trimmed.isEmpty()) return "?"

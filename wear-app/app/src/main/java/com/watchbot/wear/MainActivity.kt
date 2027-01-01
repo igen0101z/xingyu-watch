@@ -78,6 +78,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         private const val KEY_FORCE_REMOTE = "force_remote_wss"
         private const val KEY_PTT_MODE = "ptt_mode"
         private const val KEY_PROFILES_CACHE = "profiles_roster_cache"
+        private const val KEY_LAST_PROFILE = "last_profile"
         private const val KEY_PICKER_ORDER = "character_picker_order"
         private const val KEY_DEVICE_ID = "watch_device_id"
         private const val REQ_AUDIO = 1001
@@ -217,6 +218,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         volumeControlStream = AudioManager.STREAM_MUSIC
 
         loadPreferences()
+        val lastProfile = availableProfiles.firstOrNull { it.id == currentProfileId }
         handleIntentOverrides(intent)
 
         val root = FrameLayout(this)
@@ -227,7 +229,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         )
 
         // Priority: 1. Synced 2.5D Mesh Rig -> 2. Built-in 60FPS mascot
-        val host = HybridAvatarHost(this, characterStage)
+        val host = HybridAvatarHost(this, characterStage, lastProfile?.avatarId ?: currentProfileId)
         hybridAvatarHost = host
         avatarController = host
 
@@ -235,6 +237,10 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         overlayView = WatchOverlayView(this).apply {
             setPushToTalk(pushToTalkMode)
             onStatus = statusRing::show
+        }
+        lastProfile?.let {
+            host.setThemeColor(it.themeColor)
+            overlayView.setProfile(it.badge, it.engine, it.themeColor)
         }
 
         root.addView(
@@ -592,6 +598,19 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         }
         watchDeviceId = devId
         loadCachedProfiles(prefs.getString(KEY_PROFILES_CACHE, null))
+        // The same character as the last time, until the Gateway says who it is now
+        val last = prefs.getString(KEY_LAST_PROFILE, null)
+        availableProfiles.firstOrNull { it.id == last }?.let(::becomes)
+    }
+
+    private fun becomes(item: WatchProfileItem) {
+        currentProfileId = item.id
+        currentProfileName = item.name
+        currentProfileBadge = item.badge
+        currentThemeColor = item.themeColor
+        currentPurrStyle = item.purrStyle
+        currentEngine = item.engine
+        currentLanguageMode = item.languageMode
     }
 
     private fun loadCachedProfiles(rawJson: String?) {
@@ -648,9 +667,11 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         } catch (_: Throwable) {}
     }
 
-    private fun saveConnectionSettings(lanUrl: String, remoteUrl: String, forceRemote: Boolean) {
-        val normLan = if (lanUrl.isNotBlank()) GatewayClient.normalizeWsUrl(lanUrl) else gatewayUrl
-        val normRemote = if (remoteUrl.isNotBlank()) GatewayClient.normalizeWsUrl(remoteUrl) else ""
+    /** Gives whether they could be saved. One of the two can be left empty. */
+    private fun saveConnectionSettings(lanUrl: String, remoteUrl: String, forceRemote: Boolean): Boolean {
+        val normLan = GatewayClient.addressToUse(lanUrl) ?: return false
+        val normRemote = GatewayClient.addressToUse(remoteUrl) ?: return false
+        if (normLan.isEmpty() && normRemote.isEmpty()) return false
         gatewayUrl = normLan
         remoteGatewayUrl = normRemote
         forceRemoteWss = forceRemote && normRemote.isNotBlank()
@@ -661,6 +682,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             .putBoolean(KEY_FORCE_REMOTE, forceRemoteWss)
             .apply()
         tellDownloads()
+        return true
     }
 
     /** Whenever an address or the key has changed. */
@@ -887,7 +909,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                             turnHasAudioCues = false
                             pendingIdleAfterPlayback = false
                             player.clear()
-                            overlayView.clearSubtitle()
+                            overlayView.clearWords()
                             currentStatus = BotStatus.IDLE
                             avatarController.setBotStatus(BotStatus.IDLE)
                             overlayView.setStatus(BotStatus.IDLE, currentEngine)
@@ -1022,7 +1044,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         player.clear()
         turnHasAudioCues = false
         pendingIdleAfterPlayback = false
-        overlayView.clearSubtitle()
+        overlayView.clearWords()
         vibrateLight()
         currentStatus = BotStatus.LISTENING
         avatarController.setBotStatus(BotStatus.LISTENING)
@@ -1041,7 +1063,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             if (!recorder.isRecording) return@runOnUiThread
             cancelRecordingWithoutSending()
             recordingDroppedAtMs = SystemClock.uptimeMillis()
-            overlayView.showTransientMessage(getString(R.string.recording_dropped), 4500L)
+            overlayView.showResult(getString(R.string.recording_dropped))
         }
     }
 
@@ -1095,7 +1117,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         turnHasAudioCues = false
         pendingIdleAfterPlayback = false
         player.clear()
-        overlayView.clearSubtitle()
+        overlayView.clearWords()
         avatarController.setLipSync(0f)
         avatarController.setEmotion(AvatarEmotion.NEUTRAL, holdMs = 0L)
         if (currentStatus == BotStatus.SPEAKING || currentStatus == BotStatus.THINKING) {
@@ -1232,13 +1254,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         if (!switched) return
         // Swap only the newly selected character with the previous center character in persisted order
         syncedOrderedProfilesForPicker(item.id)
-        currentProfileId = item.id
-        currentProfileName = item.name
-        currentProfileBadge = item.badge
-        currentThemeColor = item.themeColor
-        currentPurrStyle = item.purrStyle
-        currentEngine = item.engine
-        currentLanguageMode = item.languageMode
+        becomes(item)
         resetTransientStateOnProfileSwitch()
         avatarController.setThemeColor(item.themeColor)
         avatarController.setAvatarTheme(item.avatarId)
@@ -1320,10 +1336,13 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 }
             },
             onSaveConnection = { newLan, newRemote, forceRemote ->
-                saveConnectionSettings(newLan, newRemote, forceRemote)
-                connectGateway()
-                val modeMsg = getString(if (forceRemoteWss) R.string.connecting_remote else R.string.reconnecting)
-                overlayView.showTransientMessage(modeMsg)
+                saveConnectionSettings(newLan, newRemote, forceRemote).also { saved ->
+                    if (saved) {
+                        connectGateway()
+                        val modeMsg = getString(if (forceRemoteWss) R.string.connecting_remote else R.string.reconnecting)
+                        overlayView.showTransientMessage(modeMsg)
+                    }
+                }
             },
             onOpenPairing = { openPairing() },
             onToggleLanguage = { lang -> applyLanguageMode(lang) },
@@ -1340,7 +1359,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 vibrateLight()
                 if (gatewayClient.isConnected) {
                     gatewayClient.sendText("/reset")
-                    overlayView.showTransientMessage(getString(R.string.clearing_conversation), 8000L) // the Gateway says when it is done
+                    overlayView.showTransientMessage(getString(R.string.clearing_conversation)) // the Gateway says when it is done, an older one with a subtitle that would be gone behind a longer message
                 } else {
                     overlayView.showTransientMessage(getString(R.string.gateway_not_connected))
                 }
@@ -1550,15 +1569,16 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         val willVoiceReply = gatewayClient.isConnected
         avatarController.triggerDizzy(if (willVoiceReply) 4800L else 3400L)
         vibrateDizzy()
+        overlayView.clearWords()
         if (willVoiceReply) {
             // Let the real AI voice reply drive the synced caption instead of flashing a duplicate hardcoded line
-            overlayView.clearSubtitle()
             updateKeepScreenOn(extraGraceMs = 4500L)
             gatewayClient.sendShake(voiceReply = true)
         } else {
             val isGemini = currentProfileId.equals("gemini", ignoreCase = true)
             val caption = getString(if (isGemini) R.string.dizzy_cat else R.string.dizzy)
-            overlayView.showTransientMessage(caption, 3200L)
+            overlayView.showLiveCue(caption) // she says this, it is not a message
+            overlayView.scheduleSubtitleFadeAfterAudio(3200L)
         }
     }
 
@@ -1600,7 +1620,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             overlayView.setStatus(currentStatus, currentEngine)
             refreshConnectionPrompt()
             updateKeepScreenOn()
-            if (cutOff) overlayView.showTransientMessage(getString(R.string.recording_not_sent), 4500L)
+            if (cutOff) overlayView.showResult(getString(R.string.recording_not_sent))
             if (connected && this::watchSensorMonitor.isInitialized) {
                 pushTelemetryIfNeeded(watchSensorMonitor.currentSnapshot(), force = true)
             }
@@ -1658,6 +1678,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
             currentPurrStyle = purrStyle
             currentLanguageMode = spokenLanguage(languageMode).id
             if (engine.isNotBlank()) currentEngine = engine
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().putString(KEY_LAST_PROFILE, profileId).apply()
             if (changed) {
                 resetTransientStateOnProfileSwitch()
             }
@@ -1673,13 +1694,13 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
                 val notSent = recordingDroppedAtMs > 0L && SystemClock.uptimeMillis() - recordingDroppedAtMs < 3000L
                 val switched = if (notSent) R.string.switched_to_not_sent else R.string.switched_to
                 val message = if (profileId.isBlank()) name else getString(switched, name)
-                overlayView.showTransientMessage(message, if (notSent) 4500L else 2200L)
+                if (notSent) overlayView.showResult(message) else overlayView.showTransientMessage(message, 2200L)
             }
         }
     }
 
     private fun activeSyncUrl(): String =
-        gatewayClient.activeUrl.ifBlank { if (forceRemoteWss && remoteGatewayUrl.isNotBlank()) remoteGatewayUrl else gatewayUrl }
+        gatewayClient.activeUrl.ifBlank { if (forceRemoteWss && remoteGatewayUrl.isNotBlank()) remoteGatewayUrl else gatewayUrl.ifBlank { remoteGatewayUrl } }
 
     override fun onWelcomeRigs(rigs: Map<String, Long>) {
         val url = activeSyncUrl()
@@ -1718,7 +1739,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         runOnUiThread {
             authRejected = true
             refreshConnectionPrompt()
-            overlayView.showTransientMessage(getString(R.string.key_rejected), 4500L)
+            overlayView.showResult(getString(R.string.key_rejected))
         }
     }
 
@@ -1726,7 +1747,7 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         runOnUiThread {
             replacedByAnotherWatch = true
             refreshConnectionPrompt()
-            overlayView.showTransientMessage(getString(R.string.replaced_by_another), 4500L)
+            overlayView.showTransientMessage(getString(R.string.replaced_by_another), 4500L) // does not wait for the screen: raising the wrist connects this one again
         }
     }
 
@@ -1747,8 +1768,12 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
         }
     }
 
-    override fun onSubtitle(text: String, append: Boolean, final: Boolean) {
+    override fun onSubtitle(text: String, append: Boolean, final: Boolean, system: Boolean) {
         runOnUiThread {
+            if (system) {
+                overlayView.showResult(text)
+                return@runOnUiThread
+            }
             // Once synced per-sentence audio cues are active for this turn, let WatchAudioPlayer drive captions!
             if (turnHasAudioCues || player.isPlayingOrQueued) return@runOnUiThread
             overlayView.updateSubtitle(text, append, final)
@@ -1841,7 +1866,9 @@ class MainActivity : Activity(), GatewayListener, SensorEventListener {
 
     override fun onError(message: String) {
         runOnUiThread {
-            overlayView.showTransientMessage(message, 4500L)
+            overlayView.showResult(message)
+            // Nothing more comes after half an answer, and it would be there again once the message has gone
+            if (!player.isPlayingOrQueued) overlayView.scheduleSubtitleFadeAfterAudio(3200L)
         }
     }
 }

@@ -15,7 +15,7 @@ from . import profiles as _profiles_mod
 from .lang import listed, tr
 from .languages import SPOKEN, LanguageMode
 from .profiles import CharacterProfile, ProfileManager, TTSMode, get_character_default
-from .storage import InFile, NotSavedError, atomic_write_bytes, backup_corrupt_file, load_json_safe
+from .storage import InFile, NotSavedError, atomic_write_bytes, backup_corrupt_file, is_there, load_json_safe
 
 VOICE_PROFILES_PATH: Path | None = None
 _SLUG_SAFE_RE = re.compile(r"[^a-z0-9_-]+")
@@ -361,7 +361,7 @@ class VoiceProfileManager(InFile):
 
     def _load_and_migrate(self, profile_mgr: ProfileManager | None) -> None:
         store_path = _resolve_voice_profiles_path()
-        existed = store_path.exists()
+        existed = is_there(store_path)
         corrupt_loaded = False
         changed = False
         migrated_from_v1 = False
@@ -398,7 +398,7 @@ class VoiceProfileManager(InFile):
 
         if migrated_from_v1 and existed and not corrupt_loaded:
             v1_backup = store_path.with_name("voice_profiles.v1.json")
-            if not v1_backup.exists():
+            if not is_there(v1_backup):
                 shutil.copy2(store_path, v1_backup)
 
         if profile_mgr is not None and not corrupt_loaded:
@@ -974,7 +974,7 @@ class VoiceProfileManager(InFile):
         langs = {k: v.model_copy() for k, v in cur.languages.items()}
         slot = langs.get(lang, _default_languages_dict()[lang])
         old_name = slot.ref_audio_file
-        if (voices_dir / safe_name).is_file() and Path(old_name).name == safe_name:  # the old clip stays until the new one is saved
+        if is_there(voices_dir / safe_name) and Path(old_name).name == safe_name:  # the old clip stays until the new one is saved
             safe_name = f"{voice_profile_id}{suffix}_{time.time_ns() // 1_000_000}{ext}"
         dest = voices_dir / safe_name
         atomic_write_bytes(dest, content)

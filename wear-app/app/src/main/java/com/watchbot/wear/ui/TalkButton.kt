@@ -34,7 +34,7 @@ internal class TalkButton(private val context: Context) {
         val cy = bottom - r * CENTER
         val size = r * SIZE
         val listening = status == BotStatus.LISTENING
-        fill.color = if (listening) Color.argb(235, 255, 255, 255) else seeThrough(colors.sel)
+        fill.color = if (listening) Color.argb(235, 255, 255, 255) else WatchConsoleTheme.seeThrough(colors.sel, ALPHA)
         canvas.drawCircle(cx, cy, size / 2f, fill)
         if (!listening) {
             edge.color = colors.acc
@@ -69,7 +69,7 @@ internal class TalkButton(private val context: Context) {
         val halfW = width / 2f + r * 0.115f
         val halfH = r * WORDS_HEIGHT / 2f
         rect.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
-        fill.color = if (asks) colors.fill else seeThrough(WatchConsoleTheme.SURFACE_MAIN)
+        fill.color = if (asks) colors.fill else WatchConsoleTheme.seeThrough(WatchConsoleTheme.SURFACE_MAIN, ALPHA)
         canvas.drawRoundRect(rect, halfH, halfH, fill)
         var x = cx - width / 2f
         if (icon != null) {
@@ -94,14 +94,13 @@ internal class TalkButton(private val context: Context) {
         icon.draw(canvas)
     }
 
-    private fun seeThrough(color: Int): Int = (204 shl 24) or (color and 0xFFFFFF)
-
     companion object {
         // In parts of half the screen's width, like everything on the main screen
         const val SIZE = 0.32f
         const val CENTER = 0.23f
         const val WORDS_HEIGHT = 0.25f
         private const val EDGE = 0.0125f
+        private const val ALPHA = 204
         private val RECORDING = Color.rgb(201, 48, 60)
     }
 }

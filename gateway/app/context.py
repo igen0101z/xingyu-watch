@@ -4,13 +4,22 @@ import asyncio
 import logging
 import time
 from collections.abc import Coroutine
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from fastapi import FastAPI, Request, WebSocket
 
 from .affection_store import AffectionStore
-from .auth import AuthResult, authorize_connection, extract_token_from_http, extract_token_from_ws, other_websites_allowed
+from .auth import (
+    AuthResult,
+    authorize_connection,
+    cookie_is_enough,
+    extract_token_from_http,
+    extract_token_from_ws,
+    other_websites_allowed,
+)
 from .config import ConfigManager
+from .console_login import Tickets
 from .drawings import Drawings
 from .embeddings import EmbeddingClient
 from .engines import (
@@ -32,7 +41,7 @@ from .muse_bridge import MuseBridgeClient
 from .profiles import CharacterProfileUpdate, ProfileManager, build_effective_system_prompt, load_character_defaults
 from .protocol import WATCH_OUTPUT_SAMPLE_RATE
 from .rig_manager import NO_RIG, RigManager
-from .session_store import SessionHub
+from .session_store import ChatMessage, SessionHub
 from .storage import StoreUnavailableError, all_or_nothing, what_failed
 from .usage_billing import BillingBalanceService
 from .voice_profiles import VoiceProfileManager
@@ -80,27 +89,92 @@ async def send_in_time(ws: WebSocket, payload: dict[str, Any] | bytes, hub: Sess
         return False
 
 
+class Exchange:
+    """A question and its answer, until both are in the conversation.
+
+    An answer belongs there as soon as all of it was shown (C-61). Speaking it takes longer, and the next question ends that.
+    So whoever makes the answer calls `keep`, and whoever ends it before that does so as well."""
+
+    def __init__(self, ctx: AppContext, prof, engine: str, source: str, question: str = "") -> None:
+        self.ctx, self.prof, self.engine, self.source = ctx, prof, engine, source
+        self.question = question
+        self.waits = bool(question)  # the question is not in the conversation yet
+        self.answer: tuple[str, str] | None = None  # with the expression; not in the conversation yet
+        self.shown: tuple[str, str] | None = None  # the same, and it stays here
+        self.follows = False  # it is in the conversation, but what follows from it has not been done yet
+        self.refused = self.question_refused = False  # by the rules of the service: what there is of the answer, and the question
+        self._asked: ChatMessage | None = None
+
+    def heard(self, question: str) -> None:
+        if question and not self.question:
+            self.question, self.waits = question, True
+
+    def answered(self, text: str, emotion: str) -> None:
+        if self.shown is None and text:
+            self.answer = self.shown = (text, emotion)
+
+    def noting(self, callbacks: EngineCallbacks) -> EngineCallbacks:
+        """The same, and what they are told is noted here."""
+
+        async def on_user_transcript(text: str, final: bool) -> None:
+            if final:
+                self.heard(text)
+            await callbacks.on_user_transcript(text, final)
+
+        async def on_answer(text: str, emotion: str) -> None:
+            self.answered(text, emotion)
+
+        async def on_refused(question: bool) -> None:
+            self.refused, self.question_refused = True, question
+            if question and self._asked is not None:  # at once: what there is of the answer is still spoken, and memories can be made meanwhile
+                self.ctx.hub.was_refused(self._asked)
+
+        return replace(callbacks, on_user_transcript=on_user_transcript, on_answer=on_answer, on_refused=on_refused)
+
+    async def keep(self) -> None:
+        """Writes down what is not in the conversation yet. Each part is taken before it is written: this can be stopped at
+        any moment, and then it is called again."""
+        ctx, pid = self.ctx, self.prof.id
+        if ctx.profile_mgr.get(pid) is None:  # deleted meanwhile: nothing may be written for her again
+            return
+        if self.waits:
+            self.waits = False
+            self._asked = await ctx.hub.add_message("user", self.question, engine=self.engine, source=self.source, profile_id=pid, refused=self.question_refused)
+        answer, self.answer = self.answer, None
+        if answer is not None:
+            self.follows = True
+            await ctx.hub.add_message("assistant", answer[0], emotion=answer[1], engine=self.engine, source=self.source, profile_id=pid, refused=self.refused)
+        if not self.follows:
+            return
+        self.follows = False
+        if self.engine != "muse_bridge":
+            ctx.memory_extractor.schedule(pid)
+            ctx.context_summarizer.maybe_schedule(pid, keep_turns=ctx.context_turns_for(self.prof))
+        await ctx.count_talk(self.prof, self.question)
+
+
 class ApiTurn:
     """An answer to a question that came by HTTP. In `AppContext.sessions` with the open connections as long as it is being
     made: only one answer is made at a time, and whoever changes the character or clears the conversation ends it."""
 
     recording = False
 
-    def __init__(self, ctx: AppContext, profile_id: str, watch: WebSocket | None, callbacks: EngineCallbacks, answer: Coroutine[Any, Any, dict[str, Any]]) -> None:
-        self.ctx, self.profile_id, self.watch, self.callbacks = ctx, profile_id, watch, callbacks
+    def __init__(self, exchange: Exchange, watch: WebSocket | None, callbacks: EngineCallbacks, answer: Coroutine[Any, Any, dict[str, Any]]) -> None:
+        self.ctx, self.exchange, self.watch, self.callbacks = exchange.ctx, exchange, watch, callbacks
         self.task = asyncio.create_task(answer)
 
     def turn_running(self) -> bool:
         return not self.task.done()
 
     def busy_with(self, profile_id: str) -> bool:
-        return self.turn_running() and self.profile_id == profile_id
+        return self.turn_running() and self.exchange.prof.id == profile_id
 
     async def end_turn(self, *, for_good: bool = False) -> bool:
         if self.task.done():
             return False
         self.task.cancel()
         await asyncio.wait({self.task}, timeout=1.0)
+        await self.exchange.keep()
         await self.callbacks.on_clear_audio()
         if self.watch is not None:  # the consoles hear what goes on from whoever ended this turn
             prof = self.ctx.profile_mgr.active_profile
@@ -113,6 +187,7 @@ class AppContext:
 
     def __init__(self, config_mgr: ConfigManager | None = None) -> None:
         self.config_mgr = config_mgr if config_mgr is not None else ConfigManager()
+        self.tickets = Tickets()
         self.migration_report = migrate_hajimi_to_gemini()
         self.profile_mgr = ProfileManager()
         self.rig_mgr = RigManager()
@@ -124,7 +199,7 @@ class AppContext:
         self._corrupt_stores: list[Any] = []
 
         self.memory_store = MemoryStore(on_corrupt=self.on_storage_corrupt)
-        self.embedding_client = EmbeddingClient(lambda: self.config_mgr.settings)
+        self.embedding_client = EmbeddingClient(lambda: self.config_mgr.settings, lambda s: self.model_mgr.gemini_key(s))
         self.affection_store = AffectionStore(
             get_bond_profile=lambda pid: (p.bond if (p := self.profile_mgr.get(pid)) is not None else None),
             on_corrupt=self.on_storage_corrupt,
@@ -258,8 +333,8 @@ class AppContext:
 
     def authorize(self, conn: Request | WebSocket, *, is_watch_ws: bool = False) -> AuthResult:
         """Who is asking? Every request and every connection goes through here."""
-        http = isinstance(conn, Request)
-        return authorize_connection(
+        http, allowed_websites = isinstance(conn, Request), other_websites_allowed(self.config_mgr.settings)
+        auth = authorize_connection(
             self.expected_token(),
             extract_token_from_http(conn) if http else extract_token_from_ws(conn),
             conn,
@@ -269,8 +344,11 @@ class AppContext:
             is_watch_ws=is_watch_ws,
             password_hash=self.config_mgr.settings.console_password_hash,
             since=self.config_mgr.settings.console_signed_in_since,
-            other_websites=other_websites_allowed(self.config_mgr.settings),
+            other_websites=allowed_websites,
         )
+        if auth.by_cookie and not cookie_is_enough(conn, self.tickets, allowed_websites):
+            return AuthResult(allowed=False, by_cookie=True)
+        return auth
 
     def is_playing(self, ws: WebSocket) -> bool:
         return time.monotonic() < self.playback_until.get(ws, 0.0)
@@ -311,7 +389,10 @@ class AppContext:
     async def tell_drawings(self, came: list[str]) -> None:
         """How the download of the drawings goes, or which ones came (B-8)."""
         for rid in came:
-            await self.announce_rig(rid)
+            try:
+                await self.announce_rig(rid)
+            except (KeyError, OSError) as exc:  # it cannot be read at the moment; that the download is over has to be said all the same
+                logger.warning("Nobody was told of the new drawing %s: %r", rid, exc)
         await self.hub.broadcast_monitors({"type": "drawings", "drawings": self.drawings.public()})
 
     async def announce_rig(self, avatar_id: str, watches: bool = True) -> None:
@@ -619,8 +700,12 @@ class AppContext:
             "leveled_up": bool(ev.get("leveled_up")),
             "reason": ev.get("reason") or "",
         }
-        await self.hub.broadcast_monitors(payload)
-        await self.hub.broadcast_watches(payload)
+
+        async def tell() -> None:
+            await self.hub.broadcast_monitors(payload)
+            await self.hub.broadcast_watches(payload)
+
+        await asyncio.shield(tell())  # as with a message: it is written down already
 
     def list_profiles_public(self) -> dict[str, Any]:
         base = self.profile_mgr.list_public()
@@ -651,6 +736,12 @@ class AppContext:
         return self.omlx_engine
 
     # ---------------- one answer at a time, whichever connection asked ----------------
+
+    def offer_tools_again(self, model_id: str | None = None) -> None:
+        """This model was saved or tested, and that can be because its service was just set up for tools. Without one: what
+        all of them share was changed."""
+        for engine in (self.omlx_engine, self.openai_compat_engine, self.anthropic_engine):
+            engine._refused_tools.forget(model_id)
 
     def occupied(self, *, besides: VoiceWebSocketSession | None = None) -> bool:
         """Whether somebody is being answered, or is speaking into a microphone."""
@@ -691,7 +782,7 @@ class AppContext:
             self.hub.left_behind(profile_id)
             or self.affection_store.score_of(profile_id) is not None
             or self.memory_store.count_private(profile_id)
-            or self.rig_mgr.get_rig(profile_id)
+            or self.rig_mgr.has_rig(profile_id)
         )
 
     def forget_character(self, profile_id: str) -> bool:
@@ -874,6 +965,13 @@ class AppContext:
                 return
             await _send_json({"type": "error", "message": message})
 
+        async def on_notice(message: str) -> bool:
+            # Not as an error: the answer comes all the same. On the watch it covers her first words, but only once (C-61).
+            on_watch = target_ws is not None and (is_watch or target_ws in self.hub._watches)
+            told = on_watch and await send_in_time(target_ws, {"type": "subtitle", "text": message, "append": False, "final": True, "system": True}, self.hub)
+            await self.hub.broadcast_monitors({"type": "notice", "message": message})
+            return told or self.hub.monitor_count > 0
+
         async def on_usage(info: dict[str, Any]) -> None:
             try:
                 mp_id = (info.get("model_profile_id") or "").strip()
@@ -907,5 +1005,6 @@ class AppContext:
             on_clear_audio=on_clear_audio,
             on_error=on_error,
             on_tts_error=on_tts_error,
+            on_notice=on_notice,
             on_usage=on_usage,
         )

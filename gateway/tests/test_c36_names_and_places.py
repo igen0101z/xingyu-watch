@@ -217,6 +217,82 @@ def test_calendars_are_in_the_time_of_the_user(monkeypatch: pytest.MonkeyPatch) 
     assert "New York 時間 UTC-4" in listed and "14:30–15:00｜Dinner" in listed
 
 
+IN_THE_MIDDLE = datetime(2026, 12, 31, 4, 0, tzinfo=timezone.utc)
+TAIPEI, NEW_YORK = "Asia/Taipei", "America/New_York"
+
+
+def listed_by_google(start: dict[str, str], end: dict[str, str] | None) -> str:
+    event = {"summary": "旅行", "start": start, **({"end": end} if end else {})}
+    return _try_compact_calendar_json(json.dumps({"events": [event]}), now=IN_THE_MIDDLE).splitlines()[-1]
+
+
+def listed_by_ours(monkeypatch: pytest.MonkeyPatch, start: str, end: str | None, *more: str, day: str = "2026-12-31", until: str = "") -> list[str]:
+    lines = ["BEGIN:VEVENT", "SUMMARY:旅行", f"DTSTART{start}", *([f"DTEND{end}"] if end else []), *more, "END:VEVENT"]
+    monkeypatch.setattr(mcp_ical_server, "_load_all_events", lambda: mcp_ical_server.parse_ics_events("\r\n".join(lines)))
+    listed = mcp_ical_server._handle_list_events({"start_date": day, "end_date": until or day}).splitlines()
+    return listed[1:]
+
+
+@pytest.mark.parametrize(
+    "zone, start, end, expected",
+    [
+        (TAIPEI, {"date": "2026-12-29"}, {"date": "2027-01-03"}, "2026-12-29（本週二）～2027-01-02（後天・本週六）全天"),  # the end is the day after
+        (TAIPEI, {"date": "2026-12-31"}, {"date": "2027-01-02"}, "2026-12-31（今天・本週四）～2027-01-01（明天・本週五）全天"),
+        (TAIPEI, {"dateTime": "2026-12-29T09:00:00+08:00"}, {"dateTime": "2027-01-02T18:00:00+08:00"}, "2026-12-29（本週二）09:00～2027-01-02（後天・本週六）18:00"),
+        (TAIPEI, {"dateTime": "2026-12-29T09:00:00+08:00"}, {"dateTime": "2026-12-31T00:00:00+08:00"}, "2026-12-29（本週二）09:00～2026-12-31（今天・本週四）00:00"),
+        (NEW_YORK, {"dateTime": "2026-12-29T01:00:00Z"}, {"dateTime": "2027-01-02T03:00:00Z"}, "2026-12-28（本週一）20:00～2027-01-01（後天・本週五）22:00"),
+        (NEW_YORK, {"date": "2026-12-29"}, {"date": "2027-01-03"}, "2026-12-29（昨天・本週二）～2027-01-02（本週六）全天"),
+        # one day, as before
+        (TAIPEI, {"date": "2026-12-31"}, {"date": "2027-01-01"}, "2026-12-31（今天・本週四）全天"),
+        (TAIPEI, {"date": "2026-12-31"}, {"date": "2026-12-31"}, "2026-12-31（今天・本週四）全天"),
+        (TAIPEI, {"date": "2026-12-31"}, {"date": "2026-12-30"}, "2026-12-31（今天・本週四）全天"),
+        (TAIPEI, {"date": "2026-12-31"}, None, "2026-12-31（今天・本週四）全天"),
+        (TAIPEI, {"date": "2026-12-31"}, {"date": "0001-01-01"}, "2026-12-31（今天・本週四）全天"),  # how some programs write that there is none
+        (TAIPEI, {"dateTime": "2026-12-31T09:00:00+08:00"}, {"dateTime": "2026-12-31T18:00:00+08:00"}, "2026-12-31（今天・本週四）09:00–18:00"),
+        (TAIPEI, {"dateTime": "2026-12-31T09:00:00+08:00"}, None, "2026-12-31（今天・本週四）09:00"),
+        (TAIPEI, {"dateTime": "2026-12-31T20:00:00+08:00"}, {"dateTime": "2027-01-01T00:00:00+08:00"}, "2026-12-31 20:00（今天・本週四）～01/01 00:00"),
+        (TAIPEI, {"dateTime": "2026-12-31T09:00:00+08:00"}, {"dateTime": "2026-12-31T08:00:00+08:00"}, "2026-12-31（今天・本週四）09:00–08:00"),
+        (TAIPEI, {"dateTime": "2026-12-31T09:00:00+08:00"}, {"dateTime": "2026-12-30T08:00:00+08:00"}, "2026-12-31 09:00（今天・本週四）～12/30 08:00"),
+    ],
+)
+def test_the_last_day_of_something_in_google_calendar(zone: str, start: dict[str, str], end: dict[str, str] | None, expected: str) -> None:
+    clock.use(zone)
+    assert listed_by_google(start, end) == f"- {expected}｜旅行"
+
+
+@pytest.mark.parametrize(
+    "zone, start, end, expected",
+    [
+        (TAIPEI, ";VALUE=DATE:20261229", ";VALUE=DATE:20270103", "2026-12-29（週二）～2027-01-02（週六）全天"),  # the end is the day after
+        (TAIPEI, ";TZID=Asia/Taipei:20261229T090000", ";TZID=Asia/Taipei:20270102T180000", "2026-12-29（週二）09:00～2027-01-02（週六）18:00"),
+        (TAIPEI, ":20261229T010000Z", ";TZID=Asia/Tokyo:20270102T190000", "2026-12-29（週二）09:00～2027-01-02（週六）18:00"),
+        (TAIPEI, ";TZID=Asia/Taipei:20261230T220000", ";TZID=Asia/Taipei:20261231T020000", "2026-12-30（週三）22:00～2026-12-31（週四）02:00"),
+        (NEW_YORK, ":20261229T010000Z", ":20270102T030000Z", "2026-12-28（週一）20:00～2027-01-01（週五）22:00"),
+        (NEW_YORK, ";VALUE=DATE:20261229", ";VALUE=DATE:20270103", "2026-12-29（週二）～2027-01-02（週六）全天"),
+        # one day, as before
+        (TAIPEI, ";VALUE=DATE:20261231", ";VALUE=DATE:20270101", "2026-12-31（週四）全天"),
+        (TAIPEI, ";VALUE=DATE:20261231", None, "2026-12-31（週四）全天"),
+        (TAIPEI, ";TZID=Asia/Taipei:20261231T090000", ";TZID=Asia/Taipei:20261231T180000", "2026-12-31（週四）09:00–18:00"),
+        (TAIPEI, ";TZID=Asia/Taipei:20261231T090000", None, "2026-12-31（週四）09:00–10:00"),
+        (TAIPEI, ";TZID=Asia/Taipei:20261231T200000", ";TZID=Asia/Taipei:20270101T000000", "2026-12-31（週四）20:00–00:00"),
+        (TAIPEI, ";TZID=Asia/Taipei:20261231T090000", ";TZID=Asia/Taipei:20261231T080000", "2026-12-31（週四）09:00–08:00"),
+    ],
+)
+def test_the_last_day_of_something_in_our_own_calendar(monkeypatch: pytest.MonkeyPatch, zone: str, start: str, end: str | None, expected: str) -> None:
+    clock.use(zone)
+    assert listed_by_ours(monkeypatch, start, end) == [f"- {expected}｜旅行"]
+
+
+def test_what_goes_on_is_found_on_each_of_its_days(monkeypatch: pytest.MonkeyPatch) -> None:
+    trip = (";VALUE=DATE:20261229", ";VALUE=DATE:20270103")
+    found = ["- 2026-12-29（週二）～2027-01-02（週六）全天｜旅行"]
+    for day, expected in (("2026-12-28", []), ("2026-12-29", found), ("2026-12-31", found), ("2027-01-02", found), ("2027-01-03", [])):
+        assert listed_by_ours(monkeypatch, *trip, day=day) == expected
+        # every year, and this is the second time
+        again = (trip[0].replace("2026", "2025"), trip[1].replace("2027", "2026"))
+        assert listed_by_ours(monkeypatch, *again, "RRULE:FREQ=YEARLY", day=day) == expected
+
+
 def test_our_calendar_server_starts_again_in_another_zone() -> None:
     async def run() -> list[Any]:
         session = _StdioMcpSession(McpServerConfig(id="cal", name="cal", transport="stdio", command="python", args=["-m", "app.mcp_ical_server"]))

@@ -28,6 +28,7 @@ from ..model_profiles import (
     classify_llm_http_error,
     error_in_stream,
     missing_model_message,
+    refused_for_content,
 )
 from ..profiles import CharacterProfile, ProfileManager, annotate_user_message_with_time
 from ..voice_profiles import VoiceProfile, VoiceProfileManager
@@ -47,6 +48,7 @@ from ..voice_service import (
     normalize_openai_audio_base_url,
 )
 from ..text_convert import converter
+from ..storage import key_in_use
 from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
     LOCAL_WEB_TOOLS,
@@ -60,7 +62,8 @@ from .base import (
     VoiceEngine,
 )
 from .history import for_model
-from .reply_pipeline import PCM_CHUNK_BYTES, ReplyPipeline
+from .refused_tools import ONE_OF_THEM, RefusedTools, about_one_tool, takes_no_tools
+from .reply_pipeline import PCM_CHUNK_BYTES, ReplyPipeline, no_tool_now
 
 logger = logging.getLogger("watchbot.omlx")
 
@@ -85,6 +88,7 @@ class OmlxEngine(VoiceEngine):
         self._mcp_mgr = mcp_mgr
         self._voice_mgr = voice_mgr
         self._supports_chat_template_kwargs: bool | None = None
+        self._refused_tools = RefusedTools()
         self._http_client: httpx.AsyncClient | None = None
         self._http_loop: asyncio.AbstractEventLoop | None = None
         self._voice: VoiceService = (
@@ -137,6 +141,7 @@ class OmlxEngine(VoiceEngine):
 
     def _headers(self, api_key_override: str | None = None, base_url: str = "") -> dict[str, str]:
         api_key = (api_key_override or "").strip() or omlx_key_for(self.settings, base_url) or "not-needed"
+        key_in_use.set(api_key)
         return {"Authorization": f"Bearer {api_key}"}
 
     def _base_url(self, override: str | None = None) -> str:
@@ -300,7 +305,7 @@ class OmlxEngine(VoiceEngine):
         server_out_tokens = 0
         has_server_usage = False
         search_calls = 0
-        stop_reason = ""
+        stop_reason, refused = "", False
 
         def _parse_tool_args(raw_args: str) -> dict[str, Any]:
             txt = (raw_args or "").strip()
@@ -367,7 +372,7 @@ class OmlxEngine(VoiceEngine):
                     if resp.status_code in (400, 422):
                         body = (await resp.aread()).decode("utf-8", errors="ignore")
                         ctype = (getattr(resp, "headers", None) or {}).get("content-type", "")
-                        if classify_llm_http_error(resp.status_code, body, content_type=ctype, model=llm_model) == "model_not_found":
+                        if refused_for_content(body) or classify_llm_http_error(resp.status_code, body, content_type=ctype, model=llm_model) == "model_not_found":
                             raise LLMHTTPError(resp.status_code, body, content_type=ctype, model=llm_model)
                         body_low = body.lower()
                         if use_template_kwargs and (
@@ -381,16 +386,20 @@ class OmlxEngine(VoiceEngine):
                             or "not supported" in body_low
                             or "extra_forbidden" in body_low
                             or "unrecognized" in body_low
+                            or takes_no_tools(body, llm_model)
                         ):
                             raise _RetryWithoutTools(body)
-                    if resp.status_code == 404:
+                    if resp.status_code in (404, 500):
                         body = (await resp.aread()).decode("utf-8", errors="ignore")
-                        raise LLMHTTPError(
-                            404,
-                            body,
-                            content_type=(getattr(resp, "headers", None) or {}).get("content-type", ""),
-                            model=llm_model,
-                        )
+                        if include_tools and takes_no_tools(body, llm_model):  # OpenRouter, llama.cpp
+                            raise _RetryWithoutTools(body)
+                        if resp.status_code == 404:
+                            raise LLMHTTPError(
+                                404,
+                                body,
+                                content_type=(getattr(resp, "headers", None) or {}).get("content-type", ""),
+                                model=llm_model,
+                            )
                     resp.raise_for_status()
                     if use_template_kwargs:
                         self._supports_chat_template_kwargs = True
@@ -407,6 +416,7 @@ class OmlxEngine(VoiceEngine):
                             continue
                         if (failed := error_in_stream(event, llm_model)) is not None:
                             raise failed
+                        await self._refused_tools.confirm(refused_now, callbacks)
                         usage_obj = event.get("usage")
                         if isinstance(usage_obj, dict):
                             pt = int(usage_obj.get("prompt_tokens") or usage_obj.get("input_tokens") or 0)
@@ -486,6 +496,7 @@ class OmlxEngine(VoiceEngine):
                 *,
                 allow_tools: bool,
             ) -> tuple[list[dict[str, Any]], str]:
+                nonlocal stop_reason, refused, working_messages
                 try_kwargs = self._supports_chat_template_kwargs is not False and llm_disable_thinking
                 use_tools = allow_tools
                 while True:
@@ -495,22 +506,40 @@ class OmlxEngine(VoiceEngine):
                             use_template_kwargs=try_kwargs,
                             include_tools=use_tools,
                         )
+                    except LLMHTTPError as exc:  # oMLX has no rules of its own, but something else can be at its address
+                        if not exc.refused:
+                            raise
+                        stop_reason, refused = "content_filter", True  # what came before it was shown already
+                        return [], ""
                     except _RetryWithoutTemplateKwargs:
                         logger.info("oMLX rejected chat_template_kwargs, retrying standard request")
                         self._supports_chat_template_kwargs = False
                         try_kwargs = False
-                    except _RetryWithoutTools:
+                    except _RetryWithoutTools as exc:
                         logger.warning("oMLX rejected tools payload, falling back to standard chat")
                         use_tools = False
+                        if round_idx == 0:  # later it has used one, and what it found is among the messages
+                            round_messages = working_messages = _what_it_reads(tools=False)
+                            if takes_no_tools(str(exc), llm_model):
+                                refused_now.append(offered)
+                            elif about_one_tool(str(exc), llm_model):
+                                refused_now.append(RefusedTools.about(offered[0], llm_base, llm_model, ONE_OF_THEM, mcp_tool_names))
+
+            def _what_it_reads(*, tools: bool) -> list[dict[str, Any]]:
+                out = for_model(messages, speech)
+                if search_enabled and tools:
+                    out = inject_local_web_search_hint(out, hint_text=fitting(LOCAL_WEB_SEARCH_HINT, speech))
+                if mcp_tools and tools:
+                    out = inject_mcp_prompt_hint_into_messages(out, mcp_tools)
+                return list(out)
 
             await callbacks.on_status("thinking")
-            effective_messages = for_model(messages, speech)
-            if search_enabled:
-                effective_messages = inject_local_web_search_hint(effective_messages, hint_text=fitting(LOCAL_WEB_SEARCH_HINT, speech))
-            if mcp_tools:
-                effective_messages = inject_mcp_prompt_hint_into_messages(effective_messages, mcp_tools)
-
-            working_messages = list(effective_messages)
+            offered = RefusedTools.about(active_mp.id if active_mp is not None else "", llm_base, llm_model, "searxng" if search_enabled else "", mcp_tool_names)
+            refused_now: list[tuple] = []
+            if offered in self._refused_tools:
+                has_any_tools = False
+                await self._refused_tools.tell(offered, callbacks)
+            working_messages = _what_it_reads(tools=has_any_tools)
             max_tool_rounds = 2
             for round_idx in range(max_tool_rounds + 1):
                 allow_tools = has_any_tools and (round_idx < max_tool_rounds)
@@ -518,10 +547,11 @@ class OmlxEngine(VoiceEngine):
                     working_messages,
                     allow_tools=allow_tools,
                 )
-                if not tool_calls or not allow_tools or pipeline.repetition_tripped:
+                if not tool_calls or no_tool_now(stop_reason) or not allow_tools or pipeline.repetition_tripped:
                     break
 
                 # Execute requested web_search / MCP tool calls and continue conversation
+                await pipeline.reset_for_tool_round(clear_buffers=True)
                 working_messages.append(
                     {
                         "role": "assistant",
@@ -574,9 +604,6 @@ class OmlxEngine(VoiceEngine):
                         }
                     )
 
-                # Reset stream parsers cleanly before final spoken answer round
-                await pipeline.reset_for_tool_round(clear_buffers=False)
-
             resolved_mp = self._model_mgr.resolve_for_character(active_prof) if self._model_mgr is not None else None
 
             def _build_usage(final_text: str) -> dict[str, Any]:
@@ -593,7 +620,9 @@ class OmlxEngine(VoiceEngine):
                     "estimated": not has_server_usage,
                 }
 
-            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=_build_usage)
+            # nothing is estimated for a question that was refused at once
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=bool(tool_calls))
             return result.full_text, result.final_emotion
 
     async def handle_audio_turn(

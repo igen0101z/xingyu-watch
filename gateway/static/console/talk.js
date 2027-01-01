@@ -4,7 +4,7 @@ import { reactive, watch } from "../vendor/vue.js";
 import { api, ask, attempt, toast } from "./api.js";
 import { L } from "./lang/index.js";
 import { send, sendSound } from "./link.js";
-import { closeMic, mic, openMic, silence, voice, wake, watchSpeaks } from "./sound.js";
+import { closeMic, mic, micIsOpening, openMic, silence, voice, wake, watchSpeaks } from "./sound.js";
 import { onMessage, store } from "./store.js";
 
 export const talk = reactive({
@@ -18,6 +18,7 @@ export const talk = reactive({
   touch: null, // the latest pat or shake: { kind }
   reading: "", // what she just looked at on the watch
   gain: null, // what that did to her affection: { delta, up }
+  next: "", // the character who was chosen here, until the Gateway has changed to her
 });
 
 export function say(text) {
@@ -29,14 +30,16 @@ export function say(text) {
 }
 export const pat = (x = 0.5, y = 0.35) => send({ type: "pet", x, y });
 export const speakIn = (language) => send({ type: "set_language", language });
-export const meet = (id) => id !== store.activeId && send({ type: "set_profile", profile_id: id });
+export const meet = (id) => { if (id !== store.activeId && send({ type: "set_profile", profile_id: id })) talk.next = id; };
 export async function startOver(id) { // gives whether it was done
   return (await ask({ title: L.chat.clearAsk, text: L.chat.clearWhy, yes: L.chat.clearYes })) && !!(await attempt(() => api(`/api/history/clear?profile_id=${encodeURIComponent(id)}`, {})));
 }
 // Whoever was talked with last comes first, whoever never was keeps her place at the end
 export const lately = () => [...store.profiles].sort((a, b) => (talk.last[b.id]?.timestamp || 0) - (talk.last[a.id]?.timestamp || 0));
 
+let full = -Infinity; // when a recording became too long
 export async function listen() {
+  if (performance.now() < full + 3000) return; // pressed to finish it: it has been sent, and a new one would end the answer to it
   if (!navigator.mediaDevices?.getUserMedia) { toast(L.chat.micHttps, true); return; }
   if (store.link !== "on") { toast(L.link.lost, true); return; }
   wake();
@@ -50,8 +53,16 @@ export async function listen() {
   }
 }
 export function stopListening() {
+  const early = micIsOpening(); // let go before it was ready: the Gateway has not heard of it
   if (closeMic()) send({ type: "audio_end" });
+  else if (early) isAsking().then((asking) => { if (!asking) toast(L.chat.tooShort, true); });
 }
+// The browser asks whether this page may hear anything: whoever lets go to answer it has not said anything yet
+const isAsking = async () => {
+  try { return (await navigator.permissions.query({ name: "microphone" })).state === "prompt"; } catch (_) { return false; }
+};
+/** Nobody is here any more to see that it is on. What was said until now counts. */
+export const leaveMic = () => (micIsOpening() ? closeMic() : stopListening());
 watch(() => store.link, (link) => { if (link !== "on") closeMic(); });
 
 // ---------------- what happens on the other side ----------------
@@ -76,7 +87,11 @@ function tidyUp() {
 }
 
 // A new character may get the id of a deleted one, but not the last thing she said
-const tidyList = () => { for (const id of Object.keys(talk.last)) if (!store.profiles.some((p) => p.id === id)) delete talk.last[id]; };
+const tidyList = () => {
+  const gone = (id) => !store.profiles.some((p) => p.id === id);
+  for (const id of Object.keys(talk.last)) if (gone(id)) delete talk.last[id];
+  if (talk.next === store.activeId || gone(talk.next)) talk.next = "";
+};
 onMessage("profiles_updated", tidyList);
 onMessage("profile_changed", tidyList);
 
@@ -84,7 +99,7 @@ let who = "";
 onMessage("welcome", (msg) => {
   who = store.activeId;
   silence();
-  Object.assign(talk, { messages: msg.history || [], last: msg.last_messages || {}, state: "idle", heard: "", reply: "" });
+  Object.assign(talk, { messages: msg.history || [], last: msg.last_messages || {}, state: "idle", heard: "", reply: "", next: "" });
 });
 onMessage("profile_changed", (msg) => {
   const other = who !== store.activeId; // also arrives after a change of settings, with the same character
@@ -100,7 +115,7 @@ onMessage("profile_changed", (msg) => {
 onMessage("chat_message", ({ message }) => {
   talk.last[message.profile_id] = message;
   if (message.profile_id !== store.activeId) return;
-  talk.messages.push(message);
+  if (!talk.messages.some((m) => m.id === message.id)) talk.messages.push(message); // the history that has just come can have it already
   if (talk.messages.length > 240) talk.messages.splice(0, 120); // the Gateway keeps 120; a page can stay open for weeks
   if (message.role === "user") talk.heard = "";
   else talk.reply = "";
@@ -134,7 +149,9 @@ onMessage("shake_event", () => { touch("shake"); feel("surprised"); });
 onMessage("audio_start", () => watchSpeaks(Infinity));
 onMessage("audio_end", (msg) => { if (voice.there) watchSpeaks(msg.remaining || 0); });
 onMessage("clear_audio", silence);
-onMessage("error", (msg) => toast(msg.message, true));
+onMessage("error", (msg) => { talk.next = ""; toast(msg.message, true); }); // it may be why the character was not changed
+onMessage("notice", (msg) => toast(msg.message, false, 6000)); // the answer comes all the same, but this is said only once
+onMessage("recording_full", (msg) => { full = performance.now(); closeMic(); toast(msg.message, true); }); // the Gateway has ended it, and answers already
 watch(() => [store.voice.asr, store.voice.tts].includes("backup"), (now) => { if (now) toast(L.chat.backupVoice); });
 
 let unread = 0, ungain = 0;

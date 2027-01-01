@@ -144,7 +144,7 @@
   .pat span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .round { width: 46px; }
   .to-end { right: 14px; }
-  .on-chat .toasts { bottom: calc(150px + env(safe-area-inset-bottom)); }
+  .on-chat .toasts { top: calc(12px + env(safe-area-inset-top)); bottom: auto; } /* over the portrait: at the bottom they hid what was said last */
 }
 @media (max-width: 760px) and (max-height: 700px) { .who > img { display: none; } }
 /* a small phone with its keyboard open: what was said last needs the room more */

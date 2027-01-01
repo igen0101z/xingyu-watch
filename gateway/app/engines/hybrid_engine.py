@@ -31,7 +31,7 @@ from ..model_profiles import (
 )
 from ..profiles import ProfileManager, annotate_user_message_with_time, build_effective_system_prompt
 from ..protocol import pcm16_to_wav_bytes
-from ..storage import what_failed
+from ..storage import key_in_use, what_failed
 from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
     GEMINI_SEARXNG_TOOL,
@@ -44,9 +44,9 @@ from .base import (
     EngineCallbacks,
     VoiceEngine,
 )
-from ..voice_service import VoiceService
+from ..voice_service import VoiceService, explain_service_error
 from .history import for_model
-from .reply_pipeline import ReplyPipeline, reason_for_log
+from .reply_pipeline import ReplyPipeline, blocked_by_gemini, no_tool_now, reason_for_log
 
 logger = logging.getLogger("watchbot.hybrid")
 
@@ -130,6 +130,7 @@ class HybridEngine(VoiceEngine):
 
     def _get_client(self, api_key: str):
         """Reuse a single genai.Client across turns to keep TLS 1.3 / HTTP/2 connections warm."""
+        key_in_use.set(api_key)
         if self._cached_client is None or self._cached_api_key != api_key:
             from google import genai
 
@@ -232,7 +233,7 @@ class HybridEngine(VoiceEngine):
             server_in_tokens = 0
             server_out_tokens = 0
             has_server_usage = False
-            stop_reason = ""
+            stop_reason, refused = "", False
             has_client_tools = use_searxng_search or bool(mcp_tools)
             max_tool_rounds = 2 if has_client_tools else 0
             gem_mcp_tools = format_mcp_tools_gemini(mcp_tools)
@@ -298,16 +299,26 @@ class HybridEngine(VoiceEngine):
                 except Exception as api_exc:
                     code = int(getattr(api_exc, "code", None) or getattr(api_exc, "status_code", None) or 0)
                     msg_str = str(api_exc)
+                    body = getattr(api_exc, "body", None)
+                    if isinstance(body, dict) and isinstance(body.get("error"), dict) and blocked_by_gemini(body["error"].get("code")):
+                        stop_reason, refused = "content_filter", True
+                        break
                     if code in (400, 404, 422):
                         raise LLMHTTPError(code, msg_str, content_type="application/json", model=model_name) from api_exc
                     if classify_llm_http_error(404, msg_str, content_type="application/json", model=model_name) == "model_not_found":
                         raise LLMHTTPError(404, msg_str, content_type="application/json", model=model_name) from api_exc
+                    if code:  # the package puts the whole answer of the service into its own words
+                        raise LLMHTTPError(code, msg_str, content_type="application/json", model=model_name) from api_exc
                     raise
                 complete = False
                 async for event in stream:
                     ev_type = getattr(event, "event_type", "")
                     if ev_type == "error":
                         error = getattr(event, "error", None)
+                        if blocked_by_gemini(getattr(error, "code", None)):
+                            stop_reason = "content_filter"
+                            fn_calls.clear()  # nothing is looked up for an answer that does not come
+                            break
                         said = {"code": getattr(error, "code", None), "message": getattr(error, "message", None) or "unknown error"}
                         raise error_in_stream({"error": said}, model_name) or broken_off()
                     if ev_type == "step.start":
@@ -323,6 +334,7 @@ class HybridEngine(VoiceEngine):
                                 idx_k = int(step_idx) if step_idx is not None else len(stream_steps_by_idx)
                                 stream_steps_by_idx[idx_k] = ser
                         elif step_type == "thought":
+                            pipeline.mark_reasoning_seen()
                             idx_k = int(step_idx) if step_idx is not None else len(stream_steps_by_idx)
                             ser = _serialize_step(step) or {"type": "thought"}
                             stream_steps_by_idx[idx_k] = ser
@@ -418,7 +430,7 @@ class HybridEngine(VoiceEngine):
                     if not complete or ended_badly(stop_reason):
                         raise broken_off()
 
-                if not fn_calls or not has_client_tools or round_idx >= max_tool_rounds:
+                if not fn_calls or no_tool_now(stop_reason) or not has_client_tools or round_idx >= max_tool_rounds:
                     break
 
                 await pipeline.reset_for_tool_round(clear_buffers=True)
@@ -515,7 +527,9 @@ class HybridEngine(VoiceEngine):
                     "estimated": not has_server_usage,
                 }
 
-            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=_build_usage)
+            # nothing is estimated for a question that was refused at once
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=bool(fn_calls))
             logger.info(
                 "Hybrid latency | model=%s thinking=%s search=%s stop=%s | ASR=%.2fs | TTFT=%.2fs | LLM=%.2fs | FirstAudio=%.2fs",
                 model_name,
@@ -605,13 +619,13 @@ class HybridEngine(VoiceEngine):
         except Exception as exc:
             code = int(getattr(exc, "code", None) or getattr(exc, "status_code", None) or 0)
             msg_str = str(exc)
-            if code in (400, 404, 422) or classify_llm_http_error(404, msg_str, content_type="application/json", model=eff_model) == "model_not_found":
+            if code or classify_llm_http_error(404, msg_str, content_type="application/json", model=eff_model) == "model_not_found":
                 return {
                     "ok": False,
                     "model": eff_model,
                     "error": format_llm_http_error(code or 404, msg_str, content_type="application/json", model=eff_model),
                 }
-            return {"ok": False, "model": eff_model, "error": msg_str}
+            return {"ok": False, "model": eff_model, "error": explain_service_error(exc, kind="llm")}
 
     async def handle_text_turn(
         self,

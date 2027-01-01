@@ -1,0 +1,97 @@
+/* Only the hue (--h) and the strength (--k) come from the character, as in the console, so the text stays readable. */
+:root {
+  color-scheme: dark; --h: 257; --k: 1; --dial: min(480px, 54vh);
+  --bg: oklch(0.205 calc(0.034 * var(--k)) var(--h)); --disc: oklch(0.245 calc(0.044 * var(--k)) var(--h)); --bar: var(--bg);
+  --sel: oklch(0.33 calc(0.06 * var(--k)) var(--h)); --on-sel: oklch(0.9 calc(0.05 * var(--k)) var(--h));
+  --acc: oklch(0.8 calc(0.095 * var(--k)) var(--h)); --fill: oklch(0.53 calc(0.158 * var(--k)) var(--h));
+  --text: #eef0f7; --sub: oklch(0.76 calc(0.025 * var(--k)) var(--h));
+  --sans: Inter, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif; --round: Huninn, var(--sans);
+}
+:root:lang(zh-CN) { --sans: Inter, "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; --round: var(--sans); } /* Huninn has only the characters of Taiwan */
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 400 16px/1.6 var(--sans); transition: background 0.5s; -webkit-text-size-adjust: 100%; }
+h1, h2, p { margin: 0; font-weight: 400; }
+h1 { font: 400 54px/1.28 var(--round); white-space: pre-line; }
+h1:lang(en) { font-size: min(46px, 3.4vw); } /* two lines, also where the column is narrow */
+h2 { color: var(--sub); font: 400 18px/1.4 var(--round); }
+a { color: var(--acc); text-decoration: none; }
+a:hover { text-decoration: underline; }
+button, select { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--acc); outline-offset: 3px; }
+noscript { display: block; padding: 40px 20px; text-align: center; }
+
+main { position: relative; overflow: clip; display: grid; grid-template: 1fr auto auto 1fr / minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; height: 100vh; min-height: 640px; }
+main > * { position: relative; z-index: 1; }
+.disc, .sheet, .star { position: absolute; z-index: 0; }
+.disc { left: 50%; top: 50%; width: 1040px; height: 1040px; margin: -520px; border-radius: 50%; background: var(--disc); transition: background 0.5s; }
+.sheet { display: none; }
+.star { fill: var(--acc); opacity: 0.75; }
+.star.one { left: 33%; top: 12%; width: 28px; }
+.star.two { left: 68%; top: 80%; width: 20px; }
+
+header { position: absolute; inset: 34px 56px auto; z-index: 2; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
+header > * { pointer-events: auto; }
+.logo { display: flex; align-items: center; gap: 10px; font: 400 26px/1 var(--round); letter-spacing: 2px; }
+.logo:lang(en) { letter-spacing: 0; font-weight: 700; }
+.logo img { display: block; }
+.language { display: flex; align-items: center; gap: 7px; color: var(--sub); font-size: 15px; }
+.language svg { width: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; }
+.language select { height: 40px; }
+.language option { background: #1c1f27; color: var(--text); }
+
+.text { grid-area: 2 / 1; padding: 0 28px 0 56px; }
+.text p { margin: 16px 0 28px; color: var(--sub); font-size: 17px; text-wrap: balance; word-break: keep-all; } /* Chinese goes to the next line after a comma, not inside a word */
+.buttons { display: flex; gap: 12px; }
+.button { display: inline-flex; align-items: center; height: 48px; padding: 0 24px; border-radius: 24px; background: var(--sel); color: var(--on-sel); font-weight: 700; }
+.button.main { background: var(--fill); color: #fff; }
+.button:hover, .questions button:hover { filter: brightness(1.12); text-decoration: none; }
+.who { grid-area: 3 / 1; margin-top: min(52px, 6vh); padding-left: 56px; }
+.faces button:focus-visible { outline: 2px solid #fff; outline-offset: 6px; } /* outside the ring of the one that is chosen */
+.faces { display: grid; grid-template-columns: repeat(var(--in-a-row), minmax(0, 48px)); gap: 10px; margin-top: 12px; }
+.faces button { position: relative; aspect-ratio: 1; border-radius: 50%; background: var(--sel); opacity: 0.75; transition: opacity 0.2s; }
+.faces button:hover { opacity: 1; }
+.faces img { display: block; width: 100%; height: 100%; border-radius: 50%; }
+.faces [aria-pressed="true"] { opacity: 1; box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--acc); }
+.faces .is-coming::after { content: ""; position: absolute; inset: -6px; border: 3px solid transparent; border-top-color: #fff; border-radius: 50%; opacity: 0; animation: turn 0.9s linear 0.3s infinite; }
+@keyframes turn { from { opacity: 1; } to { opacity: 1; transform: rotate(1turn); } }
+
+.stage { grid-area: 1 / 2 / -1; }
+.stage .watch { --up: 60vh; --down: 60vh; }
+.talk { grid-area: 1 / 3 / -1; justify-self: end; width: min(100%, 400px); padding: 0 56px 0 36px; }
+.questions { display: grid; gap: 12px; margin-top: 14px; }
+.questions button { min-height: 58px; padding: 12px 22px; border-radius: 29px; background: var(--sel); color: var(--on-sel); text-align: left; font-size: 17px; line-height: 1.4; transition: opacity 0.2s; }
+.questions.is-busy button { opacity: 0.45; }
+.questions .is-now, .questions.is-busy .is-now { opacity: 1; background: var(--fill); color: #fff; }
+.small { color: var(--sub); font-size: 13.5px; }
+.talk .small { margin-top: 18px; }
+footer { position: absolute !important; left: 56px; bottom: 24px; max-width: calc(50% - 56px - 20vh); display: flex; flex-wrap: wrap; column-gap: 16px; }
+footer .line { width: 100%; }
+
+/* One column: the watch with the words of the visitor below it, then what it is. Also for tablets, where three do not fit. */
+@media (max-width: 1160px) {
+  :root { --dial: min(300px, 78vw); }
+  main { --side: max(18px, 50% - 270px); display: flex; flex-direction: column; align-items: stretch; height: auto; min-height: 100vh; padding-bottom: 28px; }
+  .who, .talk, .text, footer { position: relative; z-index: 2; padding-inline: var(--side); }
+  header { inset: 12px 18px auto; }
+  .logo { font-size: 20px; }
+  .logo img { width: 28px; height: 28px; }
+  .star { display: none; }
+  .disc { top: calc(84px + var(--dial) / 2); width: 560px; height: 560px; margin: -280px; }
+  .sheet { display: block; z-index: 1; inset: calc(118px + var(--dial)) 0 0; border-radius: 28px 28px 0 0; background: var(--bg); transition: background 0.5s; }
+  .stage { align-self: center; z-index: 0; margin-top: 84px; }
+  .stage .watch { --up: 130px; --down: 110px; }
+  .who { margin-top: 34px; padding-top: 16px; }
+  .who h2 { display: none; }
+  .faces { grid-template-columns: repeat(var(--in-a-row), minmax(0, 42px)); justify-content: center; gap: 9px; margin: 0; }
+  .faces button { opacity: 0.85; }
+  .faces [aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4.5px var(--acc); }
+  .talk { justify-self: auto; width: auto; padding-top: 20px; }
+  .questions { gap: 9px; margin-top: 10px; }
+  .questions button { min-height: 50px; padding: 10px 20px; font-size: 16px; }
+  .text { padding-top: 30px; }
+  h1, h1:lang(en) { font-size: 30px; }
+  .text p { margin: 8px 0 18px; font-size: 16px; }
+  footer { position: relative !important; left: 0; bottom: 0; max-width: none; padding-top: 26px; }
+}
+@media (hover: none) { .button:hover, .questions button:hover { filter: none; } }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition: none !important; } .faces .is-coming::after { opacity: 1; border-color: #fff; } }

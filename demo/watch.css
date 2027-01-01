@@ -1,0 +1,46 @@
+/* Every size is a part of the screen: 1cqw is 1% of its width. */
+.watch { position: relative; flex: none; width: var(--dial); aspect-ratio: 1; container-type: inline-size; pointer-events: none; } /* its corners are empty: what is below them can be clicked */
+.watch > * { position: absolute; }
+.strap { left: 21.2%; width: 57.6%; border-radius: 6.5cqw; background: #262931; }
+.strap::before, .strap::after { content: ""; position: absolute; inset: 6cqw auto 6cqw 3.4cqw; width: 1px; background: #3a3e48; }
+.strap::after { left: auto; right: 3.4cqw; }
+.strap.up { bottom: 88%; height: var(--up); }
+.strap.down { top: 88%; height: var(--down); }
+.keys { inset: -8%; width: 116%; height: 116%; fill: none; stroke: #7b828e; stroke-width: 2.6; stroke-linecap: round; }
+.case { inset: -5.2%; border-radius: 50%; background: linear-gradient(#b0b6c2, #4e535e); }
+.case::after { content: ""; position: absolute; inset: 1.2cqw; border-radius: 50%; background: #000; box-shadow: 0 0 0 0.1cqw #181a1f; }
+
+.dial { inset: 0; overflow: hidden; pointer-events: auto; border-radius: 50%; color: #fff; font-family: var(--sans); cursor: pointer; touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  background: radial-gradient(circle at 50% 44%, oklch(0.24 calc(0.05 * var(--k)) var(--h)), oklch(0.15 calc(0.035 * var(--k)) var(--h)) 58%, oklch(0.09 calc(0.02 * var(--k)) var(--h))); }
+.dial::before { content: ""; position: absolute; inset: 24% 26% 28%; border-radius: 50%; background: var(--still, none) center / cover; } /* only without WebGL */
+.dial > * { position: absolute; }
+.dial > [hidden] { display: none; }
+.dial canvas { inset: 0; width: 100%; height: 100%; }
+.dial .top { inset: 0 0 76%; background: linear-gradient(rgb(4 7 15 / 0.59), transparent); }
+.dial .low { inset: 58% 0 0; background: linear-gradient(transparent, rgb(0 0 0 / 0.75)); opacity: 0; transition: opacity 0.2s; }
+.dial.has-subtitle .low { opacity: 1; }
+.dial .clock { inset: 13% 0 auto; transform: translateY(-50%); text-align: center; font-weight: 500; font-size: 10cqw; line-height: 1; letter-spacing: 0.03em; text-shadow: 0 0.4cqw 1.6cqw rgb(0 0 0 / 0.8); }
+.dial .arcs { inset: 0; width: 100%; height: 100%; fill: #e2e8f0; font-weight: 500; font-size: 3.5px; letter-spacing: 0.04em; filter: drop-shadow(0 0.3cqw 0.7cqw rgb(0 0 0 / 0.8)); }
+.dial .arcs path { fill: none; }
+.dial .arcs .thin { stroke: oklch(0.8 calc(0.095 * var(--k)) var(--h) / 0.5); stroke-width: 0.5; }
+.dial:is([data-state="listen"], [data-state="think"], [data-state="speak"]) .thin { visibility: hidden; }
+.dial .arcs text { text-anchor: middle; }
+
+.dial .ring { inset: 0; border-radius: 50%; box-shadow: inset 0 0 0 1.4cqw var(--ring, transparent), inset 0 0 6cqw var(--ring, transparent); transition: box-shadow 0.25s; animation: ring 1.8s ease-in-out infinite; }
+.dial[data-state="listen"] { --ring: #38bdf8; }
+.dial[data-state="think"] { --ring: #a78bfa; }
+.dial[data-state="speak"] { --ring: #f472b6; }
+@keyframes ring { 50% { opacity: 0.62; } }
+
+.dial .subtitle { inset: auto 11% 22%; text-align: center; text-wrap: balance; font-weight: 700; font-size: 5.5cqw; line-height: 1.28; text-shadow: 0 0.4cqw 1.1cqw rgb(0 0 0 / 0.9), 0 0 0.8cqw rgb(0 0 0 / 0.8); }
+.dial .subtitle.is-long { font-size: 4.9cqw; }
+.dial .subtitle.is-longer { font-size: 4.4cqw; }
+.dial.has-message .subtitle { visibility: hidden; }
+/* What the watch says is in a box, so that nobody takes it for something she says */
+.dial .message, .dial .badge { left: 50%; transform: translateX(-50%); box-sizing: border-box; text-align: center; background: oklch(0.305 calc(0.052 * var(--k)) var(--h) / 0.88); color: oklch(0.935 calc(0.034 * var(--k)) var(--h)); }
+.dial .message { bottom: 24%; width: max-content; max-width: 82%; padding: 1.6cqw 4cqw; border-radius: 5cqw; text-wrap: balance; font-weight: 500; font-size: 5cqw; line-height: 1.28; }
+.dial .badge { top: 20.85%; height: 5.5cqw; padding: 0 3cqw; border-radius: 3cqw; white-space: nowrap; font-weight: 500; font-size: 3cqw; line-height: 5.5cqw; }
+
+.dial .mic { left: 42%; top: 80.5%; width: 16%; height: 16%; display: grid; place-items: center; border-radius: 50%; background: oklch(0.305 calc(0.052 * var(--k)) var(--h) / 0.8); box-shadow: inset 0 0 0 0.65cqw oklch(0.8 calc(0.095 * var(--k)) var(--h)); color: oklch(0.87 calc(0.068 * var(--k)) var(--h)); }
+.dial[data-state="listen"] .mic { background: rgb(255 255 255 / 0.92); box-shadow: none; color: rgb(201 48 60); }
+.dial .mic svg { pointer-events: none; width: 52%; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }

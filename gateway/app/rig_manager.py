@@ -18,7 +18,7 @@ from PIL import Image
 
 from .config import DATA_DIR
 from .lang import tr
-from .storage import atomic_write_json
+from .storage import atomic_write_json, is_there
 
 logger = logging.getLogger("watchbot.rig")
 
@@ -525,7 +525,7 @@ class RigManager:
         return self._avatar_dir(avatar_id) / "rig.json"
 
     def has_rig(self, avatar_id: str) -> bool:
-        return self._rig_json_path(avatar_id).exists()
+        return is_there(self._rig_json_path(avatar_id))  # no mistake: ours would take its place (`Drawings`)
 
     def get_rig(self, avatar_id: str) -> dict[str, Any] | None:
         p = self._rig_json_path(avatar_id)
@@ -673,7 +673,7 @@ class RigManager:
 
     def delete_rig(self, avatar_id: str) -> bool:
         ad = self._avatar_dir(avatar_id)
-        if not ad.exists():
+        if not is_there(ad):
             return False
         gone = self._dir / f".deleted_{ad.name}_{uuid.uuid4().hex[:8]}"
         os.rename(ad, gone)  # at once and as a whole, or not at all
@@ -705,7 +705,7 @@ class RigManager:
         try:
             os.rename(staging_dir, dest)
         except Exception:
-            if backup is not None and backup.exists() and not dest.exists():
+            if backup is not None and not os.path.exists(dest):  # also when nobody can say
                 try:
                     os.rename(backup, dest)
                 except OSError as exc:

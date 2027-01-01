@@ -11,7 +11,7 @@ import { SideList } from "../components/SideList.js";
 import { UsedBy } from "../components/UsedBy.js";
 import { forget, forgetGone, forgetKeys, hasDraft, keepKeysHome, settled, typedOf, useDraft } from "../draft.js";
 import { L } from "../lang/index.js";
-import { CLOUD, fieldsOf, placeOf, LOCAL, noModelOf, originOf, searchesItself, serviceOf, startOf, takesKey } from "../services.js";
+import { CLOUD, fieldsOf, hintPlace, LOCAL, noModelOf, originOf, searchesItself, serviceOf, startOf, takesKey } from "../services.js";
 import { modelById, store } from "../store.js";
 import { loadUsage, usage } from "../usage.js";
 import { ModelNew } from "./modelNew.js";
@@ -90,7 +90,8 @@ export const ModelsPart = {
       if (!(await save({ [field]: target.value }))) target.value = m.value?.[from];
     }
     async function clearKey(field) {
-      const { id } = m.value, everyones = id === "gemini" && field === "llm_api_key" && has.value.gemini;
+      const { id } = m.value, searches = m.value.llm_api_key_lent && store.config.memory_embedding_provider === "gemini";
+      const everyones = field === "llm_api_key" && ((id === "gemini" && has.value.gemini) || searches);
       if (await ask({ title: W.clearTitle(W.keys[field]), text: everyones ? W.clearTextGemini : W.clearText, yes: L.word.clear })) save({ [field]: "" }, id, [field]);
     }
     async function saveSearx() {
@@ -191,7 +192,7 @@ export const ModelsPart = {
     const groups = [[W.local, LOCAL], [W.cloud, CLOUD]];
     return {
       L, W, m, form, searx: searx.form, unsaved, service, moving, has, chooseService, keyGone, keySays, save, pick, drop, clearKey, saveSearx, saveAll, discardAll, saving,
-      unset, testing, result, test, usersOf, rows, placeOf, removeWhy, picking, openPick, adding, created, copyId, remove, groups, hasDraft, key, look,
+      unset, testing, result, test, usersOf, rows, hintPlace, removeWhy, picking, openPick, adding, created, copyId, remove, groups, hasDraft, key, look,
     };
   },
   template: /* html */ `
@@ -220,7 +221,7 @@ export const ModelsPart = {
                 <p v-if="unset" class="sub warn">{{ W.modelUnset }}</p>
                 <p v-if="moving" class="sub warn">{{ W.moving }}</p>
                 <p v-if="has.muse" class="sub">{{ W.muse.note }}</p>
-                <p v-else-if="has.local && service !== 'omlx'" class="sub">{{ W.lan(service, placeOf(form.llm_base_url)) }}</p>
+                <p v-else-if="has.local && hintPlace(service, form.llm_base_url)" class="sub">{{ W.lan(service, hintPlace(service, form.llm_base_url)) }}</p>
                 <p v-else-if="service === 'zhipu'" class="sub">{{ W.zhipu }}</p>
               </section>
               <model-answer v-if="!has.muse" :model="m" :form="form" :has="has" :service="service" :moving="moving" :searx="searx" :save-searx="saveSearx" :save="save" :pick="pick" />

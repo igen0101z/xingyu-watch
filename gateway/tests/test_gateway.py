@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import io
+from console_page import ConsolePage
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -363,7 +364,7 @@ def test_access_token_auth_and_watch_remote_push(tmp_path, monkeypatch):
     assert normalize_watch_ws_url("wss://watch.example.com/ws/watch") == "wss://watch.example.com/ws/watch"
 
     app = create_app()
-    client = TestClient(app)
+    client = ConsolePage(app)
 
     # Generate high-entropy access token (auto-sets HttpOnly auth cookie on current client)
     gen = client.post("/api/auth/generate-token")
@@ -2476,7 +2477,7 @@ def test_memory_v2_and_searxng_rest_endpoints(tmp_path: Path, monkeypatch):
     app = create_app()
 
     # Deterministic mock embedder mapping keywords to orthogonal unit vectors
-    async def fake_embed_batch(texts, timeout=8.0, settings=None):
+    async def fake_embed_batch(texts, timeout=8.0, settings=None, failures=None):
         blobs = []
         for t in texts:
             if "咖啡" in t or "拿鐵" in t or "喝" in t:

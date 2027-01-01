@@ -454,7 +454,8 @@ def test_e9_real_silent_hang_tcp_socket_probe_and_failover(monkeypatch: pytest.M
         ok = await vs.probe_endpoint(f"http://127.0.0.1:{silent.port}/v1")
         elapsed = time.perf_counter() - t0
         assert ok is False
-        assert 0.2 <= elapsed < 1.5
+        # Less than the usual 3 seconds: the limit set above was used. A busy computer once took 1.6.
+        assert 0.2 <= elapsed < 3
         assert silent.accepted_count >= 1
 
         # 2) synthesize_sentence against silent TCP socket (using short read timeout) fails over & caches offline
@@ -1576,3 +1577,41 @@ def test_c74_an_open_page_hears_that_this_character_has_speech_of_its_own() -> N
         with client.websocket_connect("/ws/monitor") as monitor:
             assert monitor.receive_json()["voice_service_status"]["tts"] == "none"
             assert _status_after(monitor, lambda: client.post("/api/profiles/speaks/activate")) == ("main", "main")
+
+
+@pytest.mark.parametrize("fails, backup, silent, why", [
+    (500, False, [1], "語音服務發生內部錯誤（500）"),
+    (500, False, [0, 2], "語音服務發生內部錯誤（500）"),
+    (503, False, [1, 2], "語音服務暫時無法使用（503）"),  # it is given up after the first one
+    (503, True, [], ""),  # the other one says it, and there is nothing to tell
+])  # fmt: skip
+def test_e9_a_sentence_without_sound_is_shown_on_the_watch_and_told_once(fails: int, backup: bool, silent: list[int], why: str) -> None:
+    said = ["這是第一句要說的話。", "這是第二句要說的話。", "這是第三句要說的話。"]
+    state: dict[str, Any] = {}
+    main, port = _make_fake_voice_server(seen := [], "主要", state=state)
+    other, port_2 = _make_fake_voice_server(seen_2 := [], "備用")
+    bad = [said[n] for n in silent] or said[1:]
+    state["on_tts"] = lambda rec: state.update(tts_status=fails if any(s[2:5] in rec["body"]["input"] for s in bad) else 200)
+    app = create_app()
+    app.state.openai_compat_engine._http_client = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=_openai_sse_bytes(["[happy]", *said]), headers={"content-type": "text/event-stream"}))
+    )
+    try:
+        with TestClient(app) as client:
+            voice = {"shared_voice_provider": "openai_audio", "shared_voice_tts_base_url": f"http://127.0.0.1:{port}/v1", "backup_voice_tts_base_url": f"http://127.0.0.1:{port_2}/v1"}
+            client.post("/api/config", json={**voice, "backup_voice_provider": "openai_audio" if backup else "none", "memory_embedding_provider": "none", "memory_auto_extract": False})
+            made = client.post("/api/model-profiles", json={"name": "m", "llm_provider": "openai_compat", "llm_base_url": "http://127.0.0.1:9/v1", "llm_model": "m", "llm_api_key": "test"}).json()
+            client.post("/api/profiles/qianwen", json={"model_profile_id": made["model_profile"]["id"], "language_mode": "zh"})
+            with client.websocket_connect("/ws/monitor") as page, client.websocket_connect("/ws/watch") as watch:
+                watch.send_json({"type": "text", "text": "嗨"})
+                got = _recv_until(watch, over := lambda e: e.get("type") == "status" and e.get("state") == "idle")
+                cues = [e["text"] for e in got if e.get("type") == "audio_cue"]
+                assert all(any(s in cue for cue in cues) for s in said)
+                assert len(cues) == (2 if 0 in silent else 3) and not any(e.get("type") == "error" for e in got)
+                told = [e["message"] for e in _recv_until(page, over) if e.get("type") == "error"]
+                assert len(told) == bool(why) and all(m.startswith("部分內容沒有播放語音：" + why) for m in told)
+        assert len([r for r in seen_2 if r["path"].endswith("/audio/speech")]) == (2 if backup else 0)
+        assert len([r for r in seen if r["path"].endswith("/audio/speech")]) == (3 if fails == 500 else 2)
+    finally:
+        main.shutdown()
+        other.shutdown()

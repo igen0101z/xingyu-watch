@@ -61,6 +61,7 @@ def build_models_router(ctx: AppContext) -> APIRouter:
                 given = give(created.id)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
+        ctx.offer_tools_again(created.id)
         pub_models = ctx.model_mgr.list_public(ctx.config_mgr.settings)
         await ctx.hub.broadcast_monitors({"type": "model_profiles_updated", "model_profiles": pub_models})
         if given:
@@ -107,6 +108,7 @@ def build_models_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
 
+        ctx.offer_tools_again(mp_id)
         if cfg_patch_kwargs:
             await ctx.hub.broadcast_monitors({"type": "config_updated", "config": ctx.config_mgr.public_dict()})
         await ctx.voice_service.on_config_changed()
@@ -164,14 +166,7 @@ def build_models_router(ctx: AppContext) -> APIRouter:
         raw_req_key = (req.api_key or "").strip()
         eff_key = "" if raw_req_key == "***" else raw_req_key
         if eff_prov == "gemini" and not eff_key:
-            gem_mp = ctx.model_mgr.get("gemini")
-            if gem_mp and (gem_mp.llm_api_key or "").strip():
-                eff_key = gem_mp.llm_api_key.strip()
-            else:
-                for m in ctx.model_mgr._models.values():
-                    if m.llm_provider == "gemini" and (m.llm_api_key or "").strip():
-                        eff_key = m.llm_api_key.strip()
-                        break
+            eff_key = ctx.model_mgr.gemini_key(ctx.config_mgr.settings)
         elif eff_prov == "omlx" and raw_req_key == "***":
             s = ctx.config_mgr.settings  # one address for listening and speaking. The key of the main service is looked up with its address
             same = ModelProfileManager._url_origin_key(req.base_url) == ModelProfileManager._url_origin_key(s.backup_voice_asr_base_url)
@@ -358,6 +353,7 @@ def build_models_router(ctx: AppContext) -> APIRouter:
         mp = ctx.model_mgr.get(mp_id)
         if mp is None:
             raise HTTPException(status_code=404, detail=tr("找不到此模型，可能已被刪除"))
+        ctx.offer_tools_again(mp_id)
 
         voice_res: dict[str, Any] | None = None
         if mp.voice_pipeline in ("custom_omlx", "vllm_omni", "sglang_omni", "openai_audio"):

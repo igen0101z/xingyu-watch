@@ -18,6 +18,8 @@
 </table>
 </div>
 
+<p align="center"><b><a href="https://igen0101z.github.io/xingyu-watch/">線上體驗</a></b><br><sub>不用安裝，對話是預先寫好的</sub></p>
+
 ## 沒有手錶，也能在瀏覽器聊天
 
 同一個角色、同一份記憶。電腦、平板和手機都能用。
@@ -77,8 +79,8 @@ flowchart LR
 
 | 裝在哪裡 | 建議的方式 |
 |---|---|
-| NAS、小主機、Mac，或想加裝不需要顯示卡的語音 | Docker，步驟如下 |
-| Windows 電腦，使用文字聊天或雲端的語音 | [Windows 安裝程式](docs/INSTALL.zh-TW.md#windows)，不需要 Docker 和 Python |
+| NAS、小主機、Mac | Docker，步驟如下 |
+| Windows 電腦 | [Windows 安裝程式](docs/INSTALL.zh-TW.md#windows)，不需要 Docker 和 Python |
 | Debian、Ubuntu | Docker，或[安裝成系統服務](docs/INSTALL.zh-TW.md#debianubuntu) |
 
 ```bash

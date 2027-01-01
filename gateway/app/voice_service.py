@@ -144,6 +144,8 @@ def format_service_error(exc: BaseException, *, kind: Literal["voice", "llm", "s
             content_type=exc.content_type,
             model=exc.model,
         )
+    if type(exc).__module__.startswith("google.genai") and isinstance(exc.__cause__, httpx.TransportError):
+        exc = exc.__cause__  # its package only says "Connection error."
     label = {"voice": tr("語音服務"), "llm": tr("對話模型"), "service": tr("此服務")}[kind]
 
     def say(text: str, **values: object) -> str:
@@ -1248,6 +1250,9 @@ class VoiceService:
             elif scope == "model_profile":
                 if not model_profile_id or (mp is None or mp.id != model_profile_id):
                     continue
+            speaks_herself = mp is not None and mp.voice_pipeline == "gemini_live"
+            if not speaks_herself and not self.is_tts_configured(self.resolve_service_config(prof, model_profile=mp)):
+                continue  # no voice yet that could change: without a main service the backup is not used either
             vp = self._voice_mgr.resolve_for_character(prof) if self._voice_mgr is not None else None
             if vp is None or not self._voice_mgr.resolve_for_language(vp, prof.language_mode).openai_voice:
                 affected.append(

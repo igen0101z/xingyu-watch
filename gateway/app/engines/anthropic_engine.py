@@ -26,8 +26,10 @@ from ..model_profiles import (
     ModelProfileUpdate,
     broken_off,
     classify_llm_http_error,
+    error_in_stream,
     format_llm_http_error,
     missing_model_message,
+    refused_for_content,
 )
 from ..profiles import (
     CharacterProfile,
@@ -35,6 +37,7 @@ from ..profiles import (
     annotate_user_message_with_time,
     split_system_prompt_for_caching,
 )
+from ..storage import key_in_use
 from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
     ANTHROPIC_SEARXNG_TOOL,
@@ -48,7 +51,8 @@ from .base import (
 )
 from ..voice_service import VoiceService, explain_service_error
 from .history import for_model
-from .reply_pipeline import ReplyPipeline, reason_for_log
+from .refused_tools import ONE_OF_THEM, RefusedTools, about_one_tool, takes_no_search, takes_no_tools
+from .reply_pipeline import ReplyPipeline, no_tool_now, reason_for_log
 
 logger = logging.getLogger("watchbot.anthropic")
 
@@ -126,6 +130,7 @@ def _inject_anthropic_search_hint(sys_text: str, speech: Speech) -> str:
     return before_the_rules(sys_text, hint)
 
 
+_WEB_SEARCH_RE = re.compile(r"web[ _]search\w*", re.IGNORECASE)
 # Any family name is accepted, so a new model line needs no change here
 _CLAUDE_VER_FAMILY_FIRST_RE = re.compile(
     r"claude-[a-z]+-(\d{1,2})(?:[.-](\d{1,2})(?=$|[-@:\s]))?(?=$|[-@:\s])"
@@ -267,6 +272,7 @@ class AnthropicEngine(VoiceEngine):
         self._profile_mgr = profile_mgr
         self._model_mgr = model_mgr
         self._mcp_mgr = mcp_mgr
+        self._refused_tools = RefusedTools()
         self._http_client: httpx.AsyncClient | None = None
         self._http_loop: asyncio.AbstractEventLoop | None = None
 
@@ -300,6 +306,7 @@ class AnthropicEngine(VoiceEngine):
         self._http_loop = None
 
     def _headers(self, api_key: str) -> dict[str, str]:
+        key_in_use.set(api_key.strip())
         return {
             "x-api-key": api_key.strip(),
             "anthropic-version": ANTHROPIC_API_VERSION,
@@ -415,16 +422,42 @@ class AnthropicEngine(VoiceEngine):
             strip_final_text=False,
             logger_obj=logger,
         ) as pipeline:
+            def _what_it_reads(*, tools: bool) -> tuple[str, list[dict[str, Any]]]:
+                sys_text, convo_msgs = normalize_anthropic_messages(effective_messages)
+                if enable_web_search and tools:
+                    sys_text = _inject_anthropic_search_hint(sys_text, speech)
+                if mcp_tools and tools:
+                    sys_text = inject_mcp_prompt_hint_into_text(sys_text, mcp_tools)
+                # An ephemeral reminder on the last user message (never stored in history); the cached system prompt stays untouched.
+                if speech.say != "zh" and enable_web_search and tools and convo_msgs and convo_msgs[-1].get("role") == "user":
+                    convo_msgs = [*convo_msgs[:-1], {**convo_msgs[-1], "content": f"{convo_msgs[-1]['content']}{_search_reminder(speech)}"}]
+                return sys_text, convo_msgs
+
+            def _in_blocks(sys_text: str) -> list[dict[str, Any]]:
+                static_sys, dynamic_sys = split_system_prompt_for_caching(sys_text)
+                sys_blocks: list[dict[str, Any]] = [
+                    {
+                        "type": "text",
+                        "text": static_sys,
+                        "cache_control": {"type": "ephemeral"},
+                    }
+                ]
+                if dynamic_sys:
+                    sys_blocks.append({"type": "text", "text": dynamic_sys})
+                return sys_blocks
+
             await callbacks.on_status("thinking")
+            search_alone = RefusedTools.about(mp.id, base_url, model, "native", ())
+            if use_native_search and mcp_tools and search_alone in self._refused_tools:
+                use_native_search = enable_web_search = False
+                await self._refused_tools.tell(search_alone, callbacks)
+            offered = RefusedTools.about(mp.id, base_url, model, "native" if use_native_search else "searxng" if use_searxng_search else "", mcp_tool_names)
+            refused_now: list[tuple] = []
+            without_tools = offered in self._refused_tools
+            if without_tools:
+                await self._refused_tools.tell(offered, callbacks)
             effective_messages = for_model(messages, speech)
-            sys_text, convo_msgs = normalize_anthropic_messages(effective_messages)
-            if enable_web_search:
-                sys_text = _inject_anthropic_search_hint(sys_text, speech)
-            if mcp_tools:
-                sys_text = inject_mcp_prompt_hint_into_text(sys_text, mcp_tools)
-            # An ephemeral reminder on the last user message (never stored in history); the cached system prompt stays untouched.
-            if speech.say != "zh" and enable_web_search and convo_msgs and convo_msgs[-1].get("role") == "user":
-                convo_msgs = [*convo_msgs[:-1], {**convo_msgs[-1], "content": f"{convo_msgs[-1]['content']}{_search_reminder(speech)}"}]
+            sys_text, convo_msgs = _what_it_reads(tools=not without_tools)
 
             payload: dict[str, Any] = {
                 "model": model,
@@ -437,17 +470,7 @@ class AnthropicEngine(VoiceEngine):
             if effective_disable_thinking:
                 payload["thinking"] = {"type": "disabled"}
             if sys_text:
-                static_sys, dynamic_sys = split_system_prompt_for_caching(sys_text)
-                sys_blocks: list[dict[str, Any]] = [
-                    {
-                        "type": "text",
-                        "text": static_sys,
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ]
-                if dynamic_sys:
-                    sys_blocks.append({"type": "text", "text": dynamic_sys})
-                payload["system"] = sys_blocks
+                payload["system"] = _in_blocks(sys_text)
             ant_tools: list[dict[str, Any]] = []
             if use_native_search:
                 ant_tools.append(dict(ANTHROPIC_WEB_SEARCH_TOOL))
@@ -455,7 +478,7 @@ class AnthropicEngine(VoiceEngine):
                 ant_tools.append(dict(ANTHROPIC_SEARXNG_TOOL))
             if mcp_tools:
                 ant_tools.extend(format_mcp_tools_anthropic(mcp_tools))
-            if ant_tools:
+            if ant_tools and not without_tools:
                 payload["tools"] = ant_tools
 
             client = self._get_http_client()
@@ -469,22 +492,23 @@ class AnthropicEngine(VoiceEngine):
             cache_create_tokens = 0
             cache_read_tokens = 0
             has_server_usage = False
-            stop_reason = ""
+            stop_reason, refused = "", False
 
             async def _consume_anthropic_sse(req_payload: dict[str, Any]) -> list[dict[str, Any]]:
                 nonlocal used_web_search, search_calls, server_in_tokens, server_out_tokens
                 nonlocal cache_create_tokens, cache_read_tokens, has_server_usage, stop_reason
                 stop_reason = ""
                 client_tool_blocks: dict[int, dict[str, Any]] = {}
+                search_failed = False
                 async with client.stream("POST", url, headers=headers, json=req_payload) as resp:
                     if resp.status_code == 400:
                         body = await resp.aread()
                         body_text = body.decode("utf-8", errors="ignore")
                         ctype = (getattr(resp, "headers", None) or {}).get("content-type", "")
-                        if classify_llm_http_error(400, body_text, content_type=ctype, model=model) == "model_not_found":
+                        if refused_for_content(body_text) or classify_llm_http_error(400, body_text, content_type=ctype, model=model) == "model_not_found":
                             raise LLMHTTPError(400, body_text, content_type=ctype, model=model)
                         body_l = body.lower()
-                        if "tools" in req_payload and (b"web_search" in body_l or b"tool" in body_l):
+                        if "tools" in req_payload and (_WEB_SEARCH_RE.search(body_text) or b"tool" in body_l or takes_no_tools(body_text, model)):
                             raise _AnthropicRetryStripField("tools", body_text)
                         if "thinking" in req_payload and b"thinking" in body_l:
                             raise _AnthropicRetryStripField("thinking", body_text)
@@ -494,10 +518,12 @@ class AnthropicEngine(VoiceEngine):
                             raise _AnthropicRetryStripField("temperature", body_text)
                         raise LLMHTTPError(400, body_text, content_type=ctype, model=model)
                     if resp.status_code != 200:
-                        body = await resp.aread()
+                        body_text = (await resp.aread()).decode("utf-8", errors="ignore")
+                        if "tools" in req_payload and resp.status_code in (404, 500) and takes_no_tools(body_text, model):  # OpenRouter, llama.cpp
+                            raise _AnthropicRetryStripField("tools", body_text)
                         raise LLMHTTPError(
                             resp.status_code,
-                            body.decode("utf-8", errors="ignore"),
+                            body_text,
                             content_type=(getattr(resp, "headers", None) or {}).get("content-type", ""),
                             model=model,
                         )
@@ -513,6 +539,8 @@ class AnthropicEngine(VoiceEngine):
                         except json.JSONDecodeError:
                             continue
                         ev_type = str(ev.get("type") or "")
+                        if ev_type != "error":
+                            await self._refused_tools.confirm(refused_now, callbacks)
                         if ev_type == "message_start":
                             u = (ev.get("message") or {}).get("usage")
                             if isinstance(u, dict):
@@ -539,8 +567,10 @@ class AnthropicEngine(VoiceEngine):
                                     "instead": "" if isinstance(given, dict) else json.dumps(given, ensure_ascii=False),
                                     "raw_json": "",
                                 }
-                                await pipeline.reset_for_tool_round(clear_buffers=True)
-                                await callbacks.on_subtitle(tr("🔍 正在聯網搜尋即時資訊..."), False, False)
+                            elif cb_type == "web_search_tool_result":
+                                search_failed = isinstance(cb.get("content"), dict)  # an error in place of what was found
+                            elif cb_type in ("thinking", "redacted_thinking") and not search_failed:  # if no answer comes, that is the reason
+                                pipeline.mark_reasoning_seen()
                         elif ev_type == "content_block_delta":
                             delta = ev.get("delta") or {}
                             d_type = delta.get("type")
@@ -571,12 +601,10 @@ class AnthropicEngine(VoiceEngine):
                         elif ev_type == "message_stop":
                             break
                         elif ev_type == "error":
-                            err = ev.get("error") or {}
-                            msg = err.get("message") if isinstance(err, dict) else str(err)
                             raw_err = json.dumps(ev, ensure_ascii=False)
-                            if classify_llm_http_error(404, raw_err, content_type="application/json", model=model) == "model_not_found":
+                            if refused_for_content(raw_err) or classify_llm_http_error(404, raw_err, content_type="application/json", model=model) == "model_not_found":
                                 raise LLMHTTPError(404, raw_err, content_type="application/json", model=model)
-                            raise RuntimeError(f"Anthropic error: {msg or 'unknown'}")
+                            raise error_in_stream(ev, model) or broken_off()
                     else:
                         if not stop_reason:
                             raise broken_off()
@@ -617,6 +645,12 @@ class AnthropicEngine(VoiceEngine):
                     try:
                         client_tools = await _consume_anthropic_sse(payload)
                         break
+                    except LLMHTTPError as exc:
+                        if not exc.refused:
+                            raise
+                        stop_reason, refused = "refusal", True  # what came before it was shown already
+                        stripped_this_round.clear()  # nobody knows whether the rest of the request was right
+                        break
                     except _AnthropicRetryStripField as retry_exc:
                         logger.warning(
                             "Anthropic [%s] rejected '%s'; retrying without it.",
@@ -632,6 +666,26 @@ class AnthropicEngine(VoiceEngine):
                             payload["max_tokens"] = max(int(payload.get("max_tokens") or 512), 1600)
                         else:
                             payload.pop(retry_exc.field, None)
+                            if retry_exc.field == "tools" and round_idx == 0:  # later it has used one, and what it found is among the messages
+                                about_search = use_native_search and _WEB_SEARCH_RE.search(retry_exc.detail) is not None
+                                only_search = about_search and bool(mcp_tools)
+                                if only_search:  # an organization can have it switched off, and the external tools still work
+                                    use_native_search = enable_web_search = False
+                                    payload["tools"] = format_mcp_tools_anthropic(mcp_tools)
+                                sys_text, payload["messages"] = _what_it_reads(tools=only_search)
+                                if not sys_text:
+                                    payload.pop("system", None)
+                                else:  # not in blocks any more when `cache_control` was refused
+                                    payload["system"] = _in_blocks(sys_text) if isinstance(payload["system"], list) else sys_text
+                                if about_search:
+                                    if takes_no_search(retry_exc.detail, model, _WEB_SEARCH_RE.pattern):
+                                        refused_now.append(search_alone)
+                                    else:  # it does not say that there is no search: the next question tries it again
+                                        refused_now.append(RefusedTools.about(mp.id, base_url, model, ONE_OF_THEM, ()))
+                                elif takes_no_tools(retry_exc.detail, model):
+                                    refused_now[:] = [offered]  # the search is among them
+                                elif about_one_tool(retry_exc.detail, model):
+                                    refused_now.append(RefusedTools.about(mp.id, base_url, model, ONE_OF_THEM, mcp_tool_names))
                 else:
                     client_tools = await _consume_anthropic_sse(payload)
 
@@ -665,9 +719,11 @@ class AnthropicEngine(VoiceEngine):
                                 persist_exc,
                             )
 
-                if not client_tools or not has_client_tools or round_idx >= max_tool_rounds:
+                if not client_tools or no_tool_now(stop_reason) or not has_client_tools or round_idx >= max_tool_rounds:
                     break
 
+                await pipeline.reset_for_tool_round(clear_buffers=True)
+                await callbacks.on_subtitle(tr("🔍 正在聯網搜尋即時資訊..."), False, False)
                 tool_results: list[dict[str, Any]] = []
                 for tb in client_tools:
                     t_name = str(tb.get("name") or "")
@@ -725,7 +781,9 @@ class AnthropicEngine(VoiceEngine):
                     "estimated": not has_server_usage,
                 }
 
-            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=_build_usage)
+            # nothing is estimated for a question that was refused at once
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=bool(client_tools))
             logger.info(
                 "Anthropic [%s] done | stop=%s out=%d search=%s cache_read=%d ttft=%.2fs first_audio=%s total=%.2fs",
                 model,

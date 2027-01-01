@@ -11,6 +11,7 @@ from ..context import NO_CHARACTER, AppContext
 from ..lang import tr
 from ..memory_store import normalize_scope
 from ..storage import StoreUnavailableError
+from ..voice_service import explain_service_error
 
 
 class MemoryCreateRequest(BaseModel):
@@ -187,6 +188,8 @@ def build_memories_router(ctx: AppContext) -> APIRouter:
         embedded_now = 0
         failed_count = 0
         missed: dict[int, str] = {}
+        failures: list[Exception] = []
+        nothing_came = False
         if s.memory_embedding_provider != "none" and model_key:
             todo = ctx.memory_store.list_needing_embedding(model_key, force_all=force_all)
             batch_size = 16
@@ -196,12 +199,14 @@ def build_memories_router(ctx: AppContext) -> APIRouter:
                     [r["content"] for r in chunk],
                     timeout=15.0,
                     settings=s,
+                    failures=failures,
                 )
                 for row_item, blob in zip(chunk, blobs):
                     if blob and ctx.memory_store.set_embedding(row_item["id"], blob, used_model or model_key, of=row_item["content"]):
                         embedded_now += 1
                     else:
                         missed[row_item["id"]] = row_item["content"]
+                        nothing_came = nothing_came or not blob
             if missed:
                 try:
                     now = {m["id"]: m["content"] for m in ctx.memory_store.list_memories(limit=None, raise_on_error=True)}
@@ -210,6 +215,9 @@ def build_memories_router(ctx: AppContext) -> APIRouter:
                 lacking = {r["id"] for r in ctx.memory_store.list_needing_embedding(model_key)}
                 # One that was deleted in the meantime is no failure, nor one that was changed and has what it needs
                 failed_count = sum(mem_id in now and (now[mem_id] == text or mem_id in lacking) for mem_id, text in missed.items())
+        why = ""
+        if failed_count:
+            why = explain_service_error(failures[0]) if failures else tr("模型回傳空向量") if nothing_came else tr("長期記憶資料庫暫時無法存取")
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         stats = ctx.memory_stats()
         await ctx.hub.broadcast_monitors({"type": "memory_updated", "reindexed": True, "stats": stats})
@@ -217,6 +225,7 @@ def build_memories_router(ctx: AppContext) -> APIRouter:
             "ok": failed_count == 0 or embedded_now > 0 or s.memory_embedding_provider == "none",
             "embedded_now": embedded_now,
             "failed": failed_count,
+            "error": why,
             "fts_rows": fts_rows,
             "model_key": model_key,
             "latency_ms": latency_ms,

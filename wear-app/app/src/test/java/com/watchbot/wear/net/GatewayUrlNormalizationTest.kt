@@ -53,6 +53,19 @@ class GatewayUrlNormalizationTest {
     }
 
     @Test
+    fun addressToUse_tellsWhatCanNeverBeOne() {
+        assertEquals("ws://192.168.1.50:18765/ws/watch", GatewayClient.addressToUse(" 192。168。1。50 "))
+        assertEquals("wss://bot.example.com/ws/watch", GatewayClient.addressToUse("https://bot.example.com"))
+        assertEquals("wss://[2001:db8::5]/ws/watch", GatewayClient.addressToUse("https://[2001:db8::5]"))
+        assertEquals("WSS://Bot.example.com/ws/watch", GatewayClient.addressToUse("WSS://Bot.example.com"))
+        assertEquals("wss://my_nas-2.example.com:8443/ws/watch", GatewayClient.addressToUse("my_nas-2.example.com:8443"))
+        assertEquals("nothing was typed", "", GatewayClient.addressToUse("  "))
+        for (typed in listOf("192.168.1", "192.168.1.300", "192.168.1.5 0", "192.168.1,50", "192.168.1.50;18765", "192.168.1.50:port", "bot example.com", "ftp://192.168.1.50", "http://", "[2001:db8::5", "ws:/192.168.1.50")) {
+            assertEquals(typed, null, GatewayClient.addressToUse(typed))
+        }
+    }
+
+    @Test
     fun isLanUrl_rejectsDeceptivePublicDomains() {
         assertTrue(GatewayClient.isLanUrl("ws://192.168.1.50:18765/ws/watch"))
         assertTrue(GatewayClient.isLanUrl("ws://nas.local:18765/ws/watch"))

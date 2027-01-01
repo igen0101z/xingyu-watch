@@ -5,8 +5,11 @@ import { L } from "../lang/index.js";
 import { active } from "../store.js";
 
 const W = L.settings.voicePage.cpu;
-const CMD_LINUX = "cd voice-cpu && ./install.sh";
-const CMD_DOCKER = "docker compose --profile voice-cpu up -d";
+const COMMANDS = {
+  linux: "cd voice-cpu && ./install.sh",
+  windows: "powershell -ExecutionPolicy Bypass -File .\\voice-cpu\\install.ps1",
+  docker: "docker compose --profile voice-cpu up -d",
+};
 const PARTS = ["asr", "zh", "ja"]; // in the order of `W.catalog`; the service itself names them in Chinese only
 const partName = (c) => W.catalog[PARTS.indexOf(c.id)]?.[0] ?? c.name;
 const modelName = (c) => c.name.split(/[（(]/)[0].trim();
@@ -26,6 +29,9 @@ export const LocalCpuVoice = {
     }
     onMounted(detect);
 
+    // Only the one for the computer of the Gateway. It says which; all of them when it does not know
+    const commands = computed(() => Object.entries(COMMANDS).filter(([id]) => !COMMANDS[info.value?.installer] || id === info.value.installer));
+    const how = computed(() => W.installHow[info.value?.installer] || (commands.value.length > 1 ? W.installHow.any : W.installHow.one));
     const compList = computed(() => Object.values(info.value?.components || {}));
     // The voice when a character has none of its own: one that was installed, and if possible in the language that is spoken
     function usualVoice() {
@@ -42,7 +48,7 @@ export const LocalCpuVoice = {
       });
     };
     const copy = async (cmd) => { if (await copyText(cmd)) toast(L.word.copied); };
-    return { L, W, CMD_LINUX, CMD_DOCKER, partName, modelName, busy, info, compList, detect, applyAs, copy };
+    return { L, W, commands, how, partName, modelName, busy, info, compList, detect, applyAs, copy };
   },
   template: /* html */ `
     <div class="cpu-box">
@@ -76,19 +82,12 @@ export const LocalCpuVoice = {
           <b>{{ item[0] }}</b>
           <span class="sub">{{ item.slice(1).join(L.sep) }}</span>
         </div>
-        <p class="sub">{{ W.installHow }}</p>
-        <div class="cpu-item">
-          <span class="sub">{{ W.cmdLinux }}</span>
+        <p class="sub">{{ how }}</p>
+        <div v-for="[id, command] in commands" :key="id" class="cpu-item">
+          <span class="sub">{{ W.commands[id] }}</span>
           <div class="code-row">
-            <code>{{ CMD_LINUX }}</code>
-            <button type="button" class="icon-btn" :aria-label="L.word.copy" @click="copy(CMD_LINUX)"><icon name="copy" :size="18" /></button>
-          </div>
-        </div>
-        <div class="cpu-item">
-          <span class="sub">{{ W.cmdDocker }}</span>
-          <div class="code-row">
-            <code>{{ CMD_DOCKER }}</code>
-            <button type="button" class="icon-btn" :aria-label="L.word.copy" @click="copy(CMD_DOCKER)"><icon name="copy" :size="18" /></button>
+            <code>{{ command }}</code>
+            <button type="button" class="icon-btn" :aria-label="L.word.copy" @click="copy(command)"><icon name="copy" :size="18" /></button>
           </div>
         </div>
       </template>

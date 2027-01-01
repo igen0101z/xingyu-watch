@@ -29,7 +29,11 @@ class FakeAI:
         self.recordings: list[bytes] = []
         self.ready = threading.Event()  # cleared: the model goes on thinking
         self.ready.set()
+        self.can_speak = threading.Event()  # cleared: what is said is not spoken yet
+        self.can_speak.set()
         self.broken = False
+        self.finish = "stop"  # "length": cut off by the limit of the answer
+        self.takes_tools = True
         ai = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -49,6 +53,7 @@ class FakeAI:
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 if self.path.endswith("/audio/speech"):
+                    ai.can_speak.wait(20)
                     return self.give("audio/wav", ai.speech)
                 if self.path.endswith("/audio/transcriptions"):
                     ai.recordings.append(body[body.index(b"RIFF"):])
@@ -56,9 +61,11 @@ class FakeAI:
                 ai.ready.wait(20)
                 if ai.broken:
                     return self.give("application/json", b'{"error": "broken"}', 500)
+                if not ai.takes_tools and json.loads(body).get("tools"):
+                    return self.give("application/json", b'{"error": {"message": "a-model does not support tools"}}', 400)
                 if not json.loads(body).get("stream"):
                     return self.give("application/json", json.dumps({"choices": [{"message": {"content": ai.answer}}]}).encode())
-                chunks = [{"choices": [{"delta": {"content": c}}]} for c in ai.answer] + [{"choices": [{"delta": {}, "finish_reason": "stop"}]}]
+                chunks = [{"choices": [{"delta": {"content": c}}]} for c in ai.answer] + [{"choices": [{"delta": {}, "finish_reason": ai.finish}]}]
                 self.give("text/event-stream", b"".join(b"data: %s\n\n" % json.dumps(c).encode() for c in chunks) + b"data: [DONE]\n\n")
 
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -67,5 +74,6 @@ class FakeAI:
 
     def close(self) -> None:
         self.ready.set()
+        self.can_speak.set()
         self.http.shutdown()
         self.http.server_close()

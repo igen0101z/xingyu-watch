@@ -27,6 +27,7 @@ from .storage import (
     backup_corrupt_file,
     connect_sqlite,
     is_sqlite_corrupt_error,
+    is_there,
     sanitize_error_message,
 )
 
@@ -59,7 +60,7 @@ def _has_hajimi_token(filename: str) -> bool:
 
 
 def _read_json_strict(path: Path) -> tuple[Any | None, Exception | None]:
-    if not path.exists():
+    if not is_there(path):
         return None, None
     try:
         return json.loads(path.read_text(encoding="utf-8")), None
@@ -410,10 +411,10 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
 
     # Snapshot every source artifact that still needs work (never overwrite an existing backup copy)
     def _backup_file_once(src: Path, rel: str) -> None:
-        if not src.is_file():
+        if not is_there(src):
             return
         dst = backup_dir / rel
-        if dst.exists():
+        if is_there(dst):
             return
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
@@ -461,7 +462,7 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
         for vf in voice_files:
             target_vf = voices_dir / _replace_hajimi_filename(vf.name)
             if target_vf != vf:
-                if not target_vf.exists():
+                if not is_there(target_vf):
                     _copy_file_atomic(vf, target_vf)
                 old_files_to_delete.append(vf)
         report.steps_done.append("voices")
@@ -469,7 +470,7 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
     # 3b. Rig directory (`rigs/hajimi/` -> `rigs/gemini/` + update `rig.json` avatar_id)
     if need_rig_dir:
         src_rig_json = rig_old / "rig.json"
-        _, rig_json_err = _read_json_strict(src_rig_json) if src_rig_json.is_file() else (None, FileNotFoundError("rig.json missing"))
+        _, rig_json_err = _read_json_strict(src_rig_json) if is_there(src_rig_json) else (None, FileNotFoundError("rig.json missing"))
         if rig_json_err is not None and not rig_new.is_dir():
             bk_rig = _quarantine_corrupt_path(rig_old, rig_json_err)
             report.warnings.append(
@@ -496,7 +497,7 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
                 # Resuming after partial copy or git-mv: ensure missing files and avatar_id are synced
                 for item in rig_old.iterdir():
                     dst_item = rig_new / item.name
-                    if item.is_file() and not dst_item.exists():
+                    if item.is_file() and not is_there(dst_item):
                         _copy_file_atomic(item, dst_item)
                 if (rig_new / "rig.json").is_file():
                     _update_rig_json_avatar_id(rig_new / "rig.json")
@@ -531,7 +532,7 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
                     rewritten.append(copied)
                 else:
                     rewritten.append(item)
-            write_target = not history_new.exists()
+            write_target = not is_there(history_new)
             if not write_target:
                 existing_h, existing_err = _read_json_strict(history_new)
                 if existing_err is not None or (isinstance(existing_h, list) and len(existing_h) == 0 and len(rewritten) > 0):
@@ -557,7 +558,7 @@ def migrate_hajimi_to_gemini(data_dir: Path | None = None) -> HajimiMigrationRep
                 )
             )
         else:
-            write_target = not summary_new.exists()
+            write_target = not is_there(summary_new)
             if not write_target:
                 existing_s, existing_err = _read_json_strict(summary_new)
                 if existing_err is not None or (

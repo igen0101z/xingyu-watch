@@ -14,10 +14,10 @@ from pydantic import BaseModel, Field
 
 from . import config as _cfg_mod
 from .config import DATA_DIR, EngineMode, GatewaySettings, omlx_key_for
-from .host import DOCKER_HOST, beside
+from .host import DOCKER_HOST, beside, usual_omlx
 from .lang import listed, tr
 from .profiles import OPENAI_COMPAT_PRESETS, CharacterProfile, CharacterProfileUpdate, ProfileManager
-from .storage import InFile, backup_corrupt_file, load_json_safe, sanitize_error_message
+from .storage import InFile, backup_corrupt_file, is_there, load_json_safe, sanitize_error_message
 
 LlmProvider = Literal["omlx", "gemini", "openai_compat", "anthropic", "muse_bridge"]
 VoicePipeline = Literal["shared_omlx", "custom_omlx", "vllm_omni", "sglang_omni", "openai_audio", "gemini_live"]
@@ -223,14 +223,99 @@ class LLMHTTPError(RuntimeError):
         self.model = str(model or "").strip()
         super().__init__(f"HTTP {self.status_code}: {self.body[:240]}")
 
+    @property
+    def refused(self) -> bool:
+        return refused_for_content(self.body)
+
+
+# How a service says that its rules do not allow what was said, or the answer to it. `code`, `type` or OpenRouter's `error_type`,
+# always the whole word: `throttling.data_inspection` only means that nobody could look at it. From the documentation of each
+# one, December 2026.
+_REFUSED_CODES = frozenset({
+    "content_filter",  # Azure, Kimi
+    "content_policy_violation", "refusal",  # OpenAI, OpenRouter
+    "1301",  # Z.ai
+    "data_inspection_failed", "datainspectionfailed", "ipinfringementsuspect",  # Alibaba Model Studio
+    "custom_role_blocked", "customroleblocked", "faq_rule_blocked", "faqruleblocked",
+})  # fmt: skip
+# These have only words for it. OpenAI's code `invalid_prompt` can also be a mistake in the request.
+_REFUSED_WORDS = (
+    "content exists risk",  # DeepSeek
+    "blocked by content filtering policy",  # Anthropic
+    "flagged as potentially violating",  # OpenAI
+    "limited access to this content for safety reasons",  # OpenAI as well. Only in the tests of its own program Codex
+    "violates usage guidelines",  # xAI. Only in the tests of its own program Grok Build
+    "prompt injection patterns detected", "request blocked by content filter",  # OpenRouter's own filters, if they are turned on
+)
+
+
+def refused_for_content(body: str) -> bool:
+    """Whether this error is about what was said. Then the same question would be refused every time, and what is sent
+    together with it as well."""
+    try:
+        said = json.loads(body)
+    except ValueError:
+        return False
+    if not isinstance(said, dict):
+        return False
+    error = said.get("error")
+    error = error if isinstance(error, dict) else {**said, "message": error if isinstance(error, str) else said.get("message")}
+    more = error.get("metadata")
+    more = more if isinstance(more, dict) else {}
+    if (inner := more.get("raw")) and refused_for_content(inner if isinstance(inner, str) else json.dumps(inner)):
+        return True  # OpenRouter only says that something went wrong, and hands on what the service behind it said
+    if "flagged_input" in more or any(str(c or "").strip().lower() in _REFUSED_CODES for c in (error.get("code"), error.get("type"), error.get("error_type"), more.get("error_type"))):
+        return True
+    message = str(error.get("message") or "").lower()
+    return any(words in message for words in _REFUSED_WORDS)
+
+
+# The quota is used up, or the plan has ended: OpenAI, and four of Z.ai. With its others (1302, 1303, 1305) it is only busy.
+_NOTHING_LEFT = frozenset({"insufficient_quota", "1113", "1308", "1309", "1310"})
+# The status of HTTP that an error would have had. In the middle of an answer there is only the `code`, `status` or `type`.
+_STATUS_OF = {
+    **dict.fromkeys(("invalid_request_error", "invalid_request", "invalid_argument", "invalid_prompt", "context_length_exceeded"), 400),
+    **dict.fromkeys(("authentication_error", "unauthenticated"), 401),
+    "billing_error": 402,
+    **dict.fromkeys(("permission_error", "permission_denied"), 403),
+    "request_too_large": 413,
+    **dict.fromkeys(("rate_limit_exceeded", "rate_limit_error", "too_many_requests", "resource_exhausted", "1302", "1303", "1305", *_NOTHING_LEFT), 429),
+    **dict.fromkeys(("server_error", "api_error", "internal_error", "internal"), 500),
+    **dict.fromkeys(("unavailable", "service_unavailable"), 503),
+    **dict.fromkeys(("timeout_error", "deadline_exceeded"), 504),
+    "overloaded_error": 529,
+}  # fmt: skip
+
+
+def _codes_of(error: Any) -> list[str]:
+    return [str(error.get(k) or "").strip().lower() for k in ("code", "status", "type")] if isinstance(error, dict) else []
+
+
+def nothing_left(body: str) -> bool:
+    """Whether this error stays until somebody pays, or the quota is renewed."""
+    try:
+        said = json.loads(body)
+    except ValueError:
+        return False
+    if isinstance(said, list):  # Google's way to answer
+        said = next(iter(said), None)
+    if not isinstance(said, dict):
+        return False
+    error = said.get("error")
+    error = error if isinstance(error, dict) else {**said, "message": error if isinstance(error, str) else said.get("message")}
+    more = error.get("metadata")
+    if isinstance(more, dict) and (inner := more.get("raw")) and nothing_left(inner if isinstance(inner, str) else json.dumps(inner)):
+        return True  # OpenRouter hands on what the service behind it said, and LiteLLM has it in its message
+    return not _NOTHING_LEFT.isdisjoint(_codes_of(error)) or re.search(r"\bcode\W{1,5}(?:1113|1308|1309|1310)\b", str(error.get("message") or "")) is not None
+
 
 def error_in_stream(event: dict[str, Any], model: str = "") -> LLMHTTPError | None:
     """An answer that has begun with HTTP 200 can still fail. The service then sends the error as one more event."""
     error = event.get("error")
     if not error:
         return None
-    code = str(error.get("code") or error.get("status") or "") if isinstance(error, dict) else ""
-    status = int(code) if code.isdigit() and 400 <= int(code) < 600 else 500
+    known = [_STATUS_OF.get(c) or (int(c) if c.isdigit() else 0) for c in _codes_of(error)]
+    status = next((n for n in known if 400 <= n < 600 and n != 500), 500 if 500 in known else 0)  # 0: what the service says is shown
     return LLMHTTPError(status, json.dumps({"error": error}, ensure_ascii=False), content_type="application/json", model=model)
 
 
@@ -368,7 +453,7 @@ def _first_words(said: Any) -> str:
     if isinstance(said, list):
         return next(filter(None, map(_first_words, said)), "")
     if isinstance(said, dict):
-        return next(filter(None, (_first_words(said.get(k)) for k in ("error", "message", "detail", "msg", "code"))), "")
+        return next(filter(None, (_first_words(said.get(k)) for k in ("error", "message", "detail", "msg", "code", "type"))), "")
     return said.strip() if isinstance(said, str) else ""
 
 
@@ -393,6 +478,8 @@ def format_llm_http_error(
     model: str = "",
 ) -> str:
     """Format an LLM HTTP error into plain Traditional Chinese per C-20 #3."""
+    if refused_for_content(body):
+        return tr("因內容限制，模型沒有回答")
     kind = classify_llm_http_error(status_code, body, content_type=content_type, model=model)
     m = (model or "").strip()
     if kind == "model_not_found":
@@ -405,19 +492,21 @@ def format_llm_http_error(
         if m:
             return tr("找不到對話模型 {m}（404），模型可能已停用，或網址設定錯誤", m=m)
         return tr("找不到對話模型（404），模型可能已停用，或網址設定錯誤")
-    if status_code in (502, 503, 504):
+    if status_code in (502, 503, 504, 529):
         return tr("對話模型暫時無法使用（{status_code}）", status_code=status_code)
     if status_code in (401, 403) or any(p in body.lower() for p in _BAD_KEY_PHRASES):
-        return tr("對話模型驗證失敗（{status_code}）", status_code=status_code)
+        return tr("對話模型驗證失敗（{status_code}）", status_code=status_code) if status_code else tr("對話模型驗證失敗")
     if status_code == 402:
         return tr("對話模型的帳戶餘額不足（402）")
+    if status_code == 429 and nothing_left(body):
+        return tr("對話模型的額度已用完或方案已到期（429）{what}", what=_service_says(body))
     if status_code == 429:
         return tr("對話模型已達用量上限或請求過於頻繁（429）{what}", what=_service_says(body))
     if status_code in (400, 422):
         return tr("對話模型拒絕要求（{status_code}）{what}", status_code=status_code, what=_service_says(body))
     if status_code == 500:
         return tr("對話模型發生內部錯誤（500）")
-    return tr("對話模型回應錯誤（{status_code}）{what}", status_code=status_code, what=_service_says(body)) if status_code else tr("對話模型回應錯誤")
+    return tr("對話模型回應錯誤（{status_code}）{what}", status_code=status_code, what=_service_says(body)) if status_code else tr("對話模型回應錯誤{what}", what=_service_says(body))
 
 
 def _resolve_model_profiles_path() -> Path:
@@ -638,7 +727,7 @@ class ModelProfileManager(InFile):
         defaults = _default_builtin_models(settings)
         changed = False
         store_path = _resolve_model_profiles_path()
-        existed = store_path.exists()
+        existed = is_there(store_path)
 
         corrupt_loaded = False
         if existed:
@@ -834,6 +923,7 @@ class ModelProfileManager(InFile):
         data["llm_api_key_set"] = bool(eff_llm_key)
         # Another Gemini model without a key of its own uses the one of the built-in Gemini
         data["llm_api_key_borrowed"] = bool(eff_llm_key) and not (mp.llm_api_key or "").strip() and mp.id != "gemini"
+        data["llm_api_key_lent"] = settings is not None and self._lends_gemini_key(settings) is self._models.get(mp.id)
         data["llm_api_key"] = "***" if eff_llm_key else ""
         has_voice_key = bool((mp.voice_api_key or "").strip())
         data["voice_api_key_set"] = has_voice_key
@@ -980,6 +1070,21 @@ class ModelProfileManager(InFile):
             base_url = (base_url or "").strip() or "api.anthropic.com"
             base_url = base_url if base_url.startswith(("http://", "https://")) else f"https://{base_url}"
         return cls._url_origin_key(base_url)
+
+    def _lends_gemini_key(self, settings: GatewaySettings) -> ModelProfile | None:
+        """The first Gemini model that has a key, when that one is used instead of the shared key. The shared one is that of the
+        built-in model: when it has moved to another service, nobody can see or change the shared key any more. The key goes to
+        Google, so a model that has another address does not lend it."""
+        built_in = self._models.get("gemini")
+        if settings.gemini_api_key.strip() and built_in is not None and built_in.llm_provider == "gemini":
+            return None
+        places = ("", self._url_origin_key("https://generativelanguage.googleapis.com"))
+        return next((m for m in self._models.values() if m.llm_provider == "gemini" and m.llm_api_key.strip() and self._url_origin_key(m.llm_base_url) in places), None)
+
+    def gemini_key(self, settings: GatewaySettings) -> str:
+        """The key for what belongs to no model, such as searching the memories."""
+        lender = self._lends_gemini_key(settings)
+        return lender.llm_api_key.strip() if lender is not None else settings.gemini_api_key.strip()
 
     @classmethod
     def _key_to_keep(cls, provider: str, base_url: str, entered_key: str) -> str:
@@ -1269,7 +1374,7 @@ async def discover_provider_models(
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=6.0)) as client:
             if prov == "omlx":
-                stored_base = (settings.omlx_base_url or "http://127.0.0.1:8000/v1").strip().rstrip("/")
+                stored_base = (settings.omlx_base_url or usual_omlx()).strip().rstrip("/")
                 if not stored_base.startswith(("http://", "https://")):
                     stored_base = f"{'http' if is_local_endpoint(stored_base) else 'https'}://{stored_base}"
                 if not stored_base.endswith("/v1"):

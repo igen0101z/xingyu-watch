@@ -7,6 +7,7 @@ import struct
 import sys
 import tarfile
 import wave
+from http.client import BadStatusLine
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -24,6 +25,7 @@ from app.catalog import (
     resolve_component_paths,
     uninstall_components,
 )
+from app.catalog import main as catalog_main
 from app.config import VoiceCpuSettings
 from app.engines import (
     ComponentUnavailableError,
@@ -243,6 +245,7 @@ def test_install_verifies_sha256_extracts_safely_and_uninstall_cleans_up(
         "kokoro-v1.1-zh.fp16.onnx": b"FAKE-KOKORO-ZH-FP16",
         "voices-v1.1-zh.bin": b"FAKE-VOICES-ZH",
         "config.json": b'{"vocab": {}}',
+        "silero_vad.onnx": b"FAKE-DETECTOR",
         "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2": tar_bytes,
     }
     shas = {k: hashlib.sha256(v).hexdigest() for k, v in fake_files.items()}
@@ -266,6 +269,7 @@ def test_install_verifies_sha256_extracts_safely_and_uninstall_cleans_up(
                             extract_tar_bz2=a.extract_tar_bz2,
                             extracted_dir=a.extracted_dir,
                             required_files=a.required_files,
+                            optional=a.optional,
                         )
                     )
                 else:
@@ -310,6 +314,33 @@ def test_install_verifies_sha256_extracts_safely_and_uninstall_cleans_up(
     assert resolve_component_paths(models_dir, "asr")["model"].name == "model.int8.onnx"
     assert resolve_component_paths(models_dir, "zh")["model"].name == "kokoro-v1.1-zh.fp16.onnx"
     assert resolve_component_paths(models_dir, "ja") == {}
+    detector = resolve_component_paths(models_dir, "asr")["detector"]
+
+    # An installation from before the detector gets only that. Without a connection everything stays as it was
+    def _no_connection(url: str, dest: Path) -> None:
+        asked.append(dest.name)
+        raise OSError("no connection")
+
+    asked: list[str] = []
+    assert inspect_installed(models_dir)["asr"]["missing"] == []
+    detector.unlink()
+    assert inspect_installed(models_dir)["asr"]["missing"] == ["silero_vad.onnx"] and inspect_installed(tmp_path)["asr"]["missing"] == []
+    assert install_components(models_dir, ["asr", "zh"], downloader=_no_connection)["status"]["asr"]["installed"] is True
+    assert asked == ["silero_vad.onnx"] and "detector" not in resolve_component_paths(models_dir, "asr")
+    install_components(models_dir, ["asr", "zh"], downloader=_bad_downloader)
+    assert not detector.exists()  # a damaged one is not kept
+
+    def _broken_proxy(url: str, dest: Path) -> None:
+        raise BadStatusLine("?")
+
+    install_components(models_dir, ["asr", "zh"], downloader=_broken_proxy)
+    waits: list[float] = []
+    with monkeypatch.context() as patch:  # Docker runs this before every start: where the connection hangs it must not take minutes
+        patch.setattr("urllib.request.urlopen", lambda *args, timeout, **_kw: waits.append(timeout) or _no_connection("", detector))
+        install_components(models_dir, ["asr", "zh"])
+    assert waits == [10]
+    install_components(models_dir, ["asr", "zh"], downloader=_good_downloader)
+    assert detector.read_bytes() == b"FAKE-DETECTOR"
 
     # 3) Uninstall cleans everything including empty models directory
     rm = uninstall_components(models_dir)
@@ -402,6 +433,76 @@ def test_a_recording_in_which_nobody_speaks_has_no_text(monkeypatch: pytest.Monk
     result = SimpleNamespace(text=heard, lang="<|ko|>")
     listener._recognizer = SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda rate, data: None, result=result), decode_stream=lambda stream: None)
     assert listener.transcribe(_make_sine_wav()).text == text
+
+
+@pytest.mark.parametrize(("heard", "somebody", "text", "asked"), [
+    ("Yeah.", False, "", True), ("The.", False, "", True), ("我。", False, "", True), (".", False, "", True), ("嗯。", False, "", True),
+    ("Yeah.", True, "Yeah.", True), ("好。", True, "好。", True), ("不要。", True, "不要。", True),
+    ("Thanks.", False, "", True), ("I'm.", False, "", True),
+    ("今天天氣如何？", False, "今天天氣如何？", False), ("Good morning.", False, "Good morning.", False), ("おはよ。", False, "おはよ。", False),
+])
+def test_noise_is_not_taken_for_a_short_word(monkeypatch: pytest.MonkeyPatch, heard: str, somebody: bool, text: str, asked: bool) -> None:
+    """A fan or a hum becomes "Yeah." or "The." (C-68). The detector decides, but never about a whole sentence: it misses some that are spoken quietly."""
+    steps: list[int] = []
+    detector = SimpleNamespace(reset=lambda: None, accept_waveform=lambda data: steps.append(len(data)), is_speech_detected=lambda: somebody and len(steps) > 3)
+    config = SimpleNamespace(silero_vad=SimpleNamespace())
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(VadModelConfig=lambda: config, VoiceActivityDetector=lambda config, buffer_size_in_seconds: detector))
+    for rate in (16000, 24000):
+        steps.clear()
+        monkeypatch.setitem(sys.modules, "soundfile", SimpleNamespace(read=lambda file, dtype, rate=rate: (np.zeros(rate, dtype=dtype), rate), LibsndfileError=ValueError))
+        listener = _SenseVoiceHolder({"detector": Path("silero_vad.onnx")}, 1)
+        result = SimpleNamespace(text=heard, lang="<|en|>")
+        listener._recognizer = SimpleNamespace(create_stream=lambda: SimpleNamespace(accept_waveform=lambda rate, data: None, result=result), decode_stream=lambda stream: None)
+        assert listener.transcribe(_make_sine_wav()).text == text
+        assert bool(steps) is asked and set(steps) <= {512}
+        if asked and not somebody:
+            assert 31 <= len(steps) <= 34  # one second and a little silence, at the only rate the detector knows
+
+
+def test_the_detector_forgets_the_recording_before(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is left in the middle of a word. Without a reset the noise after it would be taken for somebody as well."""
+    config = SimpleNamespace(silero_vad=SimpleNamespace())
+
+    class Detector:
+        heard = False
+
+        def reset(self) -> None:
+            self.heard = False
+
+        def accept_waveform(self, data: np.ndarray) -> None:
+            self.heard = self.heard or bool(data.any())
+
+        def is_speech_detected(self) -> bool:
+            return self.heard
+
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(VadModelConfig=lambda: config, VoiceActivityDetector=lambda config, buffer_size_in_seconds: Detector()))
+    listener = _SenseVoiceHolder({"detector": Path("silero_vad.onnx")}, 1)
+    somebody, noise = np.ones(16000, dtype=np.float32), np.zeros(16000, dtype=np.float32)
+    assert [listener._somebody_speaks(data, 16000) for data in (somebody, noise, somebody)] == [True, False, True]
+    # Tried with the real model: at 0.5 it misses short words that are spoken quietly, and with a longer minimum the short ones
+    assert vars(config.silero_vad) | {"model": ""} == {"model": "", "threshold": 0.3, "min_speech_duration": 0.05, "min_silence_duration": 0.1}
+
+
+def test_the_log_says_that_there_is_no_detector(caplog: pytest.LogCaptureFixture) -> None:
+    """After an update the models are still the ones from before. Nothing else would say why noise gets an answer."""
+    _SenseVoiceHolder({"detector": Path("silero_vad.onnx")}, 1)
+    assert not caplog.messages
+    _SenseVoiceHolder({}, 1)
+    assert "silero_vad.onnx" in caplog.text
+
+
+def test_the_precision_can_be_written_in_capitals(tmp_path: Path) -> None:
+    """The service reads it like that from .env, and the installer passes on what stands there."""
+    for command in (["plan"], ["status", "--models-dir", str(tmp_path)], ["install", "--models-dir", str(tmp_path)]):
+        assert catalog_main([*command, "--variant", "FP32", *(["--components", ""] if command[0] != "status" else [])]) == 0
+
+
+def test_a_detector_that_does_not_work_costs_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    tried: list[int] = []
+    monkeypatch.setitem(sys.modules, "sherpa_onnx", SimpleNamespace(VadModelConfig=lambda: tried.append(1) or 1 / 0))
+    listener = _SenseVoiceHolder({"detector": Path("silero_vad.onnx")}, 1)
+    assert [listener._somebody_speaks(np.zeros(16000, dtype=np.float32), 16000) for _ in range(3)] == [True] * 3
+    assert tried == [1]
 
 
 def test_api_full_flow_wav_pcm_voices_models_and_asr() -> None:

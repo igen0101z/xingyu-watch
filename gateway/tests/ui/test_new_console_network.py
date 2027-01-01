@@ -99,6 +99,39 @@ def test_network_lan_urls_token_lifecycle_and_telemetry(server, open_page) -> No
     assert sent == [{"telemetry_enabled": True}, {"telemetry_proactive_enabled": False}, {"telemetry_enabled": False}]
 
 
+def test_an_address_that_the_watch_would_not_use(make_server, open_page) -> None:
+    server = make_server(WATCHBOT_PUBLIC_URL="ws://old.example.com/ws/watch")  # one that was saved before this was checked
+    page = open_page(server, "settings/network", allow=("status of 400",))
+    field = page.get_by_label(re.compile("外網網址"))
+    expect(field).to_have_value("ws://old.example.com/ws/watch")
+    page.get_by_role("switch", name="提供心率、步數與電量").click()
+    expect(page.locator(".toasts")).to_contain_text("已儲存")
+
+    field.fill("http://my.example.com")
+    page.get_by_role("button", name="儲存").click()
+    expect(page.locator(".toasts")).to_contain_text("外網網址格式錯誤，須以 https 或 wss 開頭")
+    expect(page.get_by_text("有未儲存的變更")).to_be_visible()
+    page.get_by_role("button", name="同步到手錶").click()
+    expect(page.locator(".note.bad")).to_contain_text("須以 https 或 wss 開頭")
+    assert server.api("/api/config")["watchbot_public_url"] == "ws://old.example.com/ws/watch"
+
+    # Together with a new key: that is not saved either, because the watch would not hear of it
+    key = page.get_by_label(re.compile("存取金鑰"))
+    key.fill("a-new-and-long-access-key")
+    with page.expect_response("**/api/config") as answer:
+        page.get_by_role("button", name="同步到手錶").click()
+    assert answer.value.status == 400
+    assert server.api("/api/config")["access_token_enabled"] is False
+    expect(key).to_have_value("a-new-and-long-access-key")
+
+    field.fill("my.example.com")
+    page.get_by_role("button", name="同步到手錶").click()
+    expect(page.get_by_text("目前沒有手錶連線")).to_be_visible()
+    expect(field).to_have_value("wss://my.example.com/ws/watch")
+    expect(key).to_have_value("")
+    expect(page.get_by_text("有未儲存的變更")).to_be_hidden()
+
+
 def test_network_sync_to_watch_offline_guidance_and_live_watch(server, open_page) -> None:
     page = open_page(server, "settings/network")
 
@@ -343,3 +376,14 @@ def test_a_watch_whose_app_is_closed_is_offline_and_can_be_replaced(server, open
         expect(new).to_contain_text("已連線")
         expect(old).to_be_hidden()
         expect(card.get_by_role("button", name="移除")).to_have_count(1)
+
+
+def test_in_docker_the_key_is_replaced_but_not_removed(make_server, open_page) -> None:
+    """There, not even the browser of the host gets in without one (C-61)."""
+    for inside in (True, False):
+        server = make_server(**({"WATCHBOT_IN_CONTAINER": "1"} if inside else {}))
+        page = open_page(server, "settings/network")
+        page.get_by_role("button", name="產生").click()
+        expect(page.get_by_text("已設定", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="產生")).to_be_enabled()
+        expect(page.get_by_role("button", name="清除")).to_have_count(0 if inside else 1)

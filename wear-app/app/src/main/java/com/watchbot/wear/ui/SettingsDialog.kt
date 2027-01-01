@@ -30,9 +30,11 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.animation.AccelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -94,7 +96,7 @@ object SettingsDialog {
         activeGatewayWsUrl: String = "",
         onRefreshTelemetry: () -> Unit = {},
         onSelectProfile: (String) -> Unit,
-        onSaveConnection: (lanUrl: String, remoteUrl: String, forceRemote: Boolean) -> Unit,
+        onSaveConnection: (lanUrl: String, remoteUrl: String, forceRemote: Boolean) -> Boolean,
         onOpenPairing: () -> Unit = {},
         onToggleLanguage: (String) -> Unit,
         onTogglePtt: (Boolean) -> Unit,
@@ -203,7 +205,12 @@ object SettingsDialog {
                 now - wentBackAt < 400L -> Unit // one press can arrive in more than one way
                 else -> {
                     wentBackAt = now
-                    if (currentPage == Page.MAIN) close() else showPage(Page.MAIN, false)
+                    when {
+                        root.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true -> // it covers this page
+                            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
+                        currentPage == Page.MAIN -> close()
+                        else -> showPage(Page.MAIN, false)
+                    }
                 }
             }
         }
@@ -860,14 +867,14 @@ object SettingsDialog {
                 gravity = Gravity.CENTER_VERTICAL
                 minimumHeight = dp(48f)
                 background = cardDrawable(WatchConsoleTheme.SURFACE_FIELD, radiusDp = 18f)
-                setPadding(dp(12f), dp(10f), dp(12f), dp(10f))
+                setPadding(dp(16f), dp(10f), dp(12f), dp(10f)) // the icon stands below the others
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                 ).apply { topMargin = dp(7f) }
             }
-            resetIconView = makeIcon(R.drawable.ic_lucide_trash, 18f, WatchConsoleTheme.TEXT_SUB).apply {
-                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(9f)
+            resetIconView = makeIcon(R.drawable.ic_lucide_trash, 20f, WatchConsoleTheme.TEXT_SUB).apply {
+                (layoutParams as LinearLayout.LayoutParams).marginEnd = dp(10f)
             }
             resetTextView = TextView(context).apply {
                 text = context.getString(R.string.clear_conversation)
@@ -1372,6 +1379,15 @@ object SettingsDialog {
             wanOnlyRow.addView(switchWidget)
             urlCard.addView(wanOnlyRow)
 
+            val notSaved = TextView(context).apply {
+                visibility = View.GONE
+                text = context.getString(R.string.enter_valid_address)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTextColor(WatchConsoleTheme.BAD)
+                gravity = Gravity.CENTER
+            }
+            urlCard.addView(notSaved)
+
             // Save & reconnect button
             val saveBtn = TextView(context).apply {
                 text = context.getString(R.string.save_and_reconnect)
@@ -1388,8 +1404,7 @@ object SettingsDialog {
                 ).apply { topMargin = dp(8f) }
                 setOnClickListener {
                     it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onSaveConnection(draftLanUrl.trim(), draftRemoteUrl.trim(), draftForceRemote)
-                    close()
+                    if (onSaveConnection(draftLanUrl, draftRemoteUrl, draftForceRemote)) close() else notSaved.visibility = View.VISIBLE
                 }
             }
             urlCard.addView(saveBtn)

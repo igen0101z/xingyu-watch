@@ -208,10 +208,12 @@ export function createPortrait(glCanvas, ovCanvas) {
   }
 
   // Shows a rig whose pictures are in `folder`. The layers appear as they arrive; with `whole`, what is shown now
-  // stays until all of them are there. False when a newer load() took over, or when not a single picture arrived.
-  async function load(next, folder, whole = false) {
+  // stays until all of them are there. False when a newer load() took over, or when not a single picture arrived;
+  // with `all`, when one of them did not.
+  async function load(next, folder, whole = false, all = false) {
     const mine = (job = {});
     const arrived = new Map();
+    let missing = 0;
     const add = (file, img) => {
       images.set(file, img);
       const tex = glState && uploadTexture(img);
@@ -228,17 +230,22 @@ export function createPortrait(glCanvas, ovCanvas) {
         else if (job === mine) add(layer.file, img);
         resolve();
       };
-      img.onerror = () => resolve();
+      img.onerror = () => { missing += 1; resolve(); };
       img.src = `${folder}/${encodeURIComponent(layer.file)}?v=${next.version || Date.now()}`;
     })));
     if (job !== mine) return false;
     if (whole) {
-      if (!arrived.size) return false;
+      if (!arrived.size || (all && missing)) return false;
       forget();
       rig = next;
       arrived.forEach((img, file) => add(file, img));
     }
     return true;
+  }
+
+  // What is on its way does not come any more; what is shown stays.
+  function cancel() {
+    job = null;
   }
 
   // A laptop that slept or a phone short of memory may lose everything on the graphics card
@@ -978,5 +985,5 @@ export function createPortrait(glCanvas, ovCanvas) {
     ovCtx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
-  return { works: Boolean(glState), pose, view, load, clear, play, place, frame };
+  return { works: Boolean(glState), pose, view, load, cancel, clear, play, place, frame };
 }

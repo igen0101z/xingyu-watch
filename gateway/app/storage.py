@@ -17,6 +17,7 @@ import time
 import traceback
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
@@ -42,9 +43,32 @@ class NotSavedError(OSError):
 
 _SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|token|access_token|secret)=)[^&\s'\"]+", re.IGNORECASE)
 _SECRET_TOKEN_RE = re.compile(
-    r"\b(AIza[0-9A-Za-z_-]{16,}|sk-ant-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{16,}|xai-[0-9A-Za-z_-]{16,}|mgst_[0-9A-Za-z_-]{8,}|wbw_[0-9A-Za-z_-]{8,}|hatch_(?:refresh|access):[^\s'\"\\]{8,})\b"
+    r"\b(AIza[0-9A-Za-z_-]{16,}|sk-ant-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{16,}|xai-[0-9A-Za-z_-]{16,}|mgst_[0-9A-Za-z_-]{8,}|wbw_[0-9A-Za-z_-]{8,}|hatch_(?:refresh|access):[^\s'\"\\]{8,})\b",
+    re.ASCII,  # otherwise no word begins between a Chinese character and a key
 )
-_URL_RE = re.compile(r"https?://[^\s'\"<>]+", re.IGNORECASE)
+_BEARER_RE = re.compile(r"\b(Bearer\s+)(?=[^\s'\",}]*\d)[^\s'\",}]+", re.IGNORECASE | re.ASCII)  # with a digit: "bearer token" is none
+_URL_RE = re.compile(r"(?:https?|wss?)://[^\s'\"<>]+", re.IGNORECASE)
+_ADDRESS_RE = re.compile(  # the same without http in front: a service at home, or one behind the service that was asked
+    r"(?<![\w.])(?:(?:\d{1,3}\.){3}\d{1,3}(?=:\d|/)|(?:(?:10|100|127)(?:\.\d{1,3}){3}|(?:169\.254|192\.168|172\.(?:1[6-9]|2\d|3[01]))(?:\.\d{1,3}){2})(?!\.?\d)"  # a version has four numbers too
+    r"|\[(?=[^\]]{0,40}(?:::|[a-f]))[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}\]|(?<!-)(?:localhost|[\w.-]+\.(?:local|internal|lan))\b)"  # and [15:33:41] is a time
+    r"(?::\d+)?(?:/[\w./%?=&#~+:@-]*)?",
+    re.IGNORECASE | re.ASCII,
+)
+key_in_use: ContextVar[str] = ContextVar("key of the service that is asked", default="")  # a service can repeat it, and not every one looks like a key
+
+
+def is_there(path: Path) -> bool:
+    """Whether this file or folder is there. When that cannot be found out, it is an OSError: from Python 3.14 `Path.exists()` says
+    no to a disk that fails for a moment, and whoever took that for a missing file would write over it, or delete it (C-88)."""
+    try:
+        path.stat()
+    except NotADirectoryError:
+        return False
+    except FileNotFoundError as exc:
+        if getattr(exc, "winerror", None) not in (None, 2, 3):  # Windows calls a network drive that does not answer "not found" too
+            raise
+        return False
+    return True
 
 
 def _next_to(path: Path) -> Path:
@@ -169,7 +193,7 @@ def all_or_nothing(*managers: Any) -> Iterator[None]:
     try:
         for manager in managers:
             path = manager._file()
-            spare = _next_to(path) if path.exists() else None
+            spare = _next_to(path) if is_there(path) else None
             before.append((path, spare, manager.as_it_is()))
             if spare is not None:
                 shutil.copyfile(path, spare)
@@ -218,14 +242,14 @@ def set_aside(*paths: Path, left: Iterable[Path] = ()) -> Iterator[Callable[[], 
         if done:
             return
         for spare in copies():
-            if not note_that_it_is_gone(spare).exists():
+            if not is_there(note_that_it_is_gone(spare)):
                 noted.append(note_that_it_goes(spare))
                 noted[-1].touch()
         done = True
 
     try:
         for path in paths:
-            if path.exists():
+            if is_there(path):
                 aside = _next_to(path)
                 os.replace(path, aside)
                 moved.append((path, aside))
@@ -253,9 +277,9 @@ def remove_for_good(spare: Path) -> None:
         _remove(going)
         return
     try:
-        if going.exists():
+        try:
             os.replace(going, gone)  # there is room for this one, also when the disk is full
-        else:
+        except OSError:  # most likely there is no such note
             gone.touch()
     except OSError as exc:
         logger.warning("It could not be noted that %s was deleted: %s", spare.name, exc)
@@ -283,9 +307,9 @@ def backup_corrupt_file(path: Path, reason: Exception, log: logging.Logger | Non
     try:
         digest = _sha256_file(path)
         for existing in backups_of(of):
-            if note_that_it_is_gone(existing).exists() or note_that_it_goes(existing).exists():
-                continue  # it does not stay (C-71)
             try:
+                if is_there(note_that_it_is_gone(existing)) or is_there(note_that_it_goes(existing)):
+                    continue  # it does not stay (C-71)
                 if existing.is_file() and _sha256_file(existing) == digest:
                     use_log.error(
                         "Corrupt JSON file detected at %s (%s). Identical backup already exists at %s; refused to overwrite.",
@@ -323,6 +347,19 @@ def backup_corrupt_file(path: Path, reason: Exception, log: logging.Logger | Non
         return None
 
 
+def read_patiently(path: Path, *, wait: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)) -> bytes | None:
+    """What is in the file. Nothing when it is not there. When it cannot be read, because another program has it open, it belongs to
+    somebody else or the disk does not answer, that is an OSError after waiting for a moment: whoever took it for empty would write
+    over it (C-60)."""
+    for pause in (*wait, None):
+        try:
+            return path.read_bytes() if is_there(path) else None
+        except OSError:
+            if pause is None:
+                raise
+            time.sleep(pause)
+
+
 def load_json_safe(
     path: Path, *, kind: type | tuple[type, ...] = object, log: logging.Logger | None = None, wait: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4)
 ) -> tuple[Any | None, bool]:
@@ -331,19 +368,11 @@ def load_json_safe(
     When damaged, preserves a `.corrupt-*` backup and returns `(None, True)` so callers
     can avoid overwriting user credentials/configs with empty defaults.
 
-    One that cannot be read at all, because another program has it open or it belongs to somebody else, is not damaged.
-    After waiting for a moment that is an OSError: whoever took it for empty would write over it (C-60).
+    One that cannot be read at all is not damaged: that is the OSError of `read_patiently`.
     """
-    if not path.exists():
+    content = read_patiently(path, wait=wait)
+    if content is None:
         return None, False
-    for pause in (*wait, None):
-        try:
-            content = path.read_bytes()
-            break
-        except OSError:
-            if pause is None:
-                raise
-            time.sleep(pause)
     try:
         data = json.loads(content.decode("utf-8"))
         if not isinstance(data, kind):
@@ -355,12 +384,15 @@ def load_json_safe(
 
 
 def sanitize_error_message(exc: Exception | str, *, strip_urls: bool = False) -> str:
-    """Redact API keys, query credentials, and optionally full URLs from error strings."""
+    """Redact API keys, query credentials, and optionally full URLs and addresses from error strings."""
     text = str(exc or "")
+    if key := key_in_use.get():  # a short one can also be a part of a word
+        text = text.replace(key, "***") if len(key) >= 8 else re.sub(rf"(?<!\w){re.escape(key)}(?!\w)", "***", text, flags=re.ASCII)
     text = _SECRET_QUERY_RE.sub(r"\1***", text)
     text = _SECRET_TOKEN_RE.sub("***", text)
+    text = _BEARER_RE.sub(r"\1***", text)
     if strip_urls:
-        text = _URL_RE.sub("<url>", text)
+        text = _ADDRESS_RE.sub("<url>", _URL_RE.sub("<url>", text))
     return text.strip()
 
 
@@ -440,9 +472,12 @@ def read_surviving_rows(path: Path, table: str) -> list[dict[str, Any]]:
         with tempfile.TemporaryDirectory(prefix="watchbot-rescue-", ignore_cleanup_errors=True) as tmp:
             copy = Path(tmp) / path.name
             shutil.copyfile(path, copy)
-            wal = Path(f"{path}-wal")
-            if wal.exists():
-                shutil.copyfile(wal, f"{copy}-wal")
+            try:
+                shutil.copyfile(f"{path}-wal", f"{copy}-wal")
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                logger.warning("What was saved last in %s could not be read: %s", path.name, exc)
             return _read_rows_one_by_one(copy, table)
     except (OSError, sqlite3.Error) as exc:
         logger.warning("Could not read the remaining rows of %s: %s", path.name, exc)
@@ -531,12 +566,12 @@ def quarantine_corrupt_sqlite(
 
     for suffix in ("-wal", "-shm"):
         sidecar = Path(f"{path}{suffix}")
-        if sidecar.exists():
-            dst_sidecar = Path(f"{backup}{suffix}")
-            try:
-                os.replace(sidecar, dst_sidecar)
-            except OSError as side_exc:
-                use_log.warning("Could not move SQLite sidecar %s during quarantine: %s", sidecar, side_exc)
+        try:
+            os.replace(sidecar, f"{backup}{suffix}")
+        except FileNotFoundError:
+            pass
+        except OSError as side_exc:
+            use_log.warning("Could not move SQLite sidecar %s during quarantine: %s", sidecar, side_exc)
 
     use_log.error(
         "Corrupt SQLite file detected at %s (%s). Preserved original file at %s; recreating fresh empty database.",

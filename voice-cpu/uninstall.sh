@@ -33,7 +33,12 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-from_env() { if [ -f "${ENV_FILE}" ]; then sed -n "s/^$1=//p" "${ENV_FILE}" | tail -n 1; fi; }
+# A setting of .env as the service reads it: the last one counts, without quotes and without a note behind it
+from_env() {
+  if [ ! -f "${ENV_FILE}" ]; then return; fi
+  sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "${ENV_FILE}" | tail -n 1 |
+    sed -E -e "s/^\"([^\"]*)\".*$/\1/; t" -e "s/^'([^']*)'.*$/\1/; t" -e "s/(^|[[:space:]])#.*$//; s/[[:space:]]+$//"
+}
 PORT="$(from_env VOICE_CPU_PORT)"
 PORT="${PORT:-18766}"
 MODELS_DIR="$(from_env VOICE_CPU_MODELS_DIR)"
@@ -71,39 +76,14 @@ gateway_data="$(dirname "${GATEWAY_CONFIG}")"
 if [ "${RESET_GATEWAY}" != "no" ] && [ -d "${gateway_data}" ] && [ ! -x "${gateway_data}" ]; then
   echo "[voice-cpu] The Gateway's settings belong to another user and were not changed. If the Gateway used this service, change that in the console."
 elif [ "${RESET_GATEWAY}" != "no" ] && [ -f "${GATEWAY_CONFIG}" ]; then
-  result="$(python3 - "${GATEWAY_CONFIG}" "${PORT}" "${RESET_GATEWAY}" <<'PY'
-import json
-import os
-import re
-import shutil
-import sys
-
-path, port, mode = sys.argv[1:4]
-try:
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-except (OSError, ValueError) as exc:
-    print(f"unreadable: {exc}")
-    raise SystemExit
-urls = f"{data.get('shared_voice_asr_base_url') or ''} {data.get('shared_voice_tts_base_url') or ''}"
-uses_it = data.get("shared_voice_provider") == "openai_audio" and re.search(rf":{port}(?!\d)|voice-cpu", urls)
-if mode != "yes" and not uses_it:
-    print("other")
-    raise SystemExit
-data.update(shared_voice_provider="none", shared_voice_asr_base_url="", shared_voice_tts_base_url="")
-tmp = path + ".tmp"
-with open(tmp, "w", encoding="utf-8") as f:
-    json.dump(data, f, ensure_ascii=False, indent=2)
-shutil.copymode(path, tmp)
-if hasattr(os, "chown"):
-    os.chown(tmp, os.stat(path).st_uid, os.stat(path).st_gid)
-os.replace(tmp, path)
-print("reset")
-PY
-)"
+  result="$(cd "${SCRIPT_DIR}" && python3 -m app.gateway_config "${GATEWAY_CONFIG}" "${PORT}" "${RESET_GATEWAY}")"
   case "${result}" in
-    reset)
-      echo "[voice-cpu] The Gateway is set back to text only."
+    reset | backup)
+      if [ "${result}" = "backup" ]; then
+        echo "[voice-cpu] It was the Gateway's backup speech service and was removed there."
+      else
+        echo "[voice-cpu] The Gateway is set back to text only."
+      fi
       # A running Gateway keeps its settings in memory and would write the old ones back
       if has_systemd && systemctl is-active --quiet "${GATEWAY_SERVICE}"; then
         systemctl restart "${GATEWAY_SERVICE}"
@@ -113,7 +93,7 @@ PY
       fi
       ;;
     other) echo "[voice-cpu] The Gateway was not using this service. Its settings were not changed." ;;
-    *) echo "[voice-cpu] The Gateway's settings could not be read (${result}). Change them in the console." ;;
+    *) echo "[voice-cpu] The Gateway's settings could not be changed (${result}). Change them in the console." ;;
   esac
 fi
 

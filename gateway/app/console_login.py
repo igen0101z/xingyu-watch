@@ -10,12 +10,14 @@ import base64
 import hashlib
 import hmac
 import os
+import secrets
 import time
 import unicodedata
 
 from .lang import tr
 
 SESSION_PREFIX = "wbs_"
+TICKET_SEC, MOST_TICKETS = 30, 100
 FREE_TRIES, FIRST_WAIT, LONGEST_WAIT = 5, 30, 900
 WINDOWS = ((60, 20), (3600, 200))  # seconds, and how many wrong tries one neighbour on the network may make in them
 _N, _R, _P = 2**14, 8, 1
@@ -64,6 +66,32 @@ def session_value(key: str, password_hash: str, since: str = "") -> str:
     in everybody again who had been signed out."""
     about = f"console:{password_hash}" + (f":{since}" if since else "")
     return SESSION_PREFIX + hmac.new(key.encode("utf-8"), about.encode(), hashlib.sha256).hexdigest()
+
+
+class Tickets:
+    """A page that is signed in gets one just before it connects, see `cookie_is_enough`. It stands in the address, and addresses
+    are written down, so it is good for one connection only. Kept in memory, and tied to what the browser had as a cookie:
+    after another key or password nobody gets in with it."""
+
+    def __init__(self) -> None:
+        self._given: dict[bytes, tuple[float, bytes]] = {}  # until when, and for which cookie
+
+    def give(self, cookie: str) -> str:
+        now = time.monotonic()
+        self._given = {t: x for t, x in self._given.items() if x[0] > now}
+        while len(self._given) >= MOST_TICKETS:
+            del self._given[next(iter(self._given))]  # the oldest
+        ticket = secrets.token_urlsafe(24)
+        self._given[ticket.encode()] = (now + TICKET_SEC, cookie.encode("utf-8", "replace"))
+        return ticket
+
+    def take(self, ticket: str, cookie: str) -> bool:
+        brought, mine = ticket.encode("utf-8", "replace"), cookie.encode("utf-8", "replace")
+        found = [t for t in self._given if hmac.compare_digest(t, brought)]
+        if not found:
+            return False
+        until, owner = self._given.pop(found[0])
+        return until > time.monotonic() and hmac.compare_digest(owner, mine)
 
 
 class LoginGuard:

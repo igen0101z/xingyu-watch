@@ -1,6 +1,7 @@
 // The drawings in the workshop: the list at the top left, a new one, another name, and what happens when one is removed.
 // Every drawing stands on its own (C-23): any number of characters can use it, or none.
 import { L } from "./console/lang/index.js";
+import { OURS } from "./console/ours.js";
 
 const T = L.rig;
 const el = (tag, className = "", ...children) => { const e = document.createElement(tag); e.className = className; e.append(...children); return e; };
@@ -121,7 +122,7 @@ export function createRigList({ slot, icon, show, toast }) {
     return { box, no };
   }
   async function send(address, options) {
-    const res = await fetch(address, options), data = await res.json().catch(() => ({}));
+    const res = await fetch(address, { ...options, headers: { ...OURS, ...options.headers } }), data = await res.json().catch(() => ({}));
     return { data, problem: res.ok ? "" : (typeof data.detail === "string" && data.detail) || T.failed };
   }
   const nameField = (value) => {

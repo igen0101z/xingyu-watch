@@ -6,9 +6,25 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVICE_NAME="watchbot-voice-cpu"
 ENV_FILE="${SCRIPT_DIR}/.env"
-PORT="${VOICE_CPU_PORT:-18766}"
-HOST="${VOICE_CPU_HOST:-127.0.0.1}"
-VARIANT="${VOICE_CPU_KOKORO_VARIANT:-fp16}"
+# A setting of .env as the service reads it: the last one counts, without quotes and without a note behind it
+from_env() {
+  if [ ! -f "${ENV_FILE}" ]; then return; fi
+  sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "${ENV_FILE}" | tail -n 1 |
+    sed -E -e "s/^\"([^\"]*)\".*$/\1/; t" -e "s/^'([^']*)'.*$/\1/; t" -e "s/(^|[[:space:]])#.*$//; s/[[:space:]]+$//"
+}
+# What was chosen the last time stays. With the usual port again, the Gateway would no longer reach the service.
+PORT="${VOICE_CPU_PORT:-$(from_env VOICE_CPU_PORT)}"
+PORT="${PORT:-18766}"
+HOST="${VOICE_CPU_HOST:-$(from_env VOICE_CPU_HOST)}"
+HOST="${HOST:-127.0.0.1}"
+VARIANT="${VOICE_CPU_KOKORO_VARIANT:-$(from_env VOICE_CPU_KOKORO_VARIANT)}"
+VARIANT="${VARIANT:-fp16}"
+MODELS_DIR="${VOICE_CPU_MODELS_DIR:-}"
+if [ -z "${MODELS_DIR}" ]; then
+  MODELS_DIR="$(from_env VOICE_CPU_MODELS_DIR)"
+  # After this folder was moved, .env still has the old place, and the models are here
+  if [ -z "${MODELS_DIR}" ] || { [ ! -d "${MODELS_DIR}" ] && [ -d "${SCRIPT_DIR}/models" ]; }; then MODELS_DIR="${SCRIPT_DIR}/models"; fi
+fi
 COMPONENTS=""
 ASSUME_YES=0
 SETUP_SYSTEMD=1
@@ -25,6 +41,8 @@ Options:
   --no-systemd          Set up the environment and models only, without a systemd service
   --yes, -y             Skip the confirmation
   --help, -h            Show this help
+
+When you install again, the precision, address and port stay as they were unless you give them here.
 USAGE
 }
 
@@ -150,7 +168,7 @@ echo "[voice-cpu] Installing the Python packages (CPU only, without PyTorch)..."
 
 echo "[voice-cpu] Downloading the models and checking their SHA-256..."
 .venv/bin/python -m app.catalog install \
-  --models-dir "${SCRIPT_DIR}/models" \
+  --models-dir "${MODELS_DIR}" \
   --components "${COMPONENTS}" \
   --variant "${VARIANT}" \
   --yes >/dev/null
@@ -158,8 +176,9 @@ echo "[voice-cpu] Downloading the models and checking their SHA-256..."
 # Installing again with other options changes these lines and keeps everything else in the file
 set_env() {
   touch "${ENV_FILE}"
+  if [ -n "$(tail -c 1 "${ENV_FILE}")" ]; then echo >> "${ENV_FILE}"; fi  # the last line may have no end
   if grep -q "^$1=" "${ENV_FILE}"; then
-    sed -i "s|^$1=.*|$1=$2|" "${ENV_FILE}"
+    sed -i "s|^$1=.*|$1=$(printf %s "$2" | sed 's/[\\&|]/\\&/g')|" "${ENV_FILE}"  # a path can have an & in it
   else
     echo "$1=$2" >> "${ENV_FILE}"
   fi
@@ -167,7 +186,7 @@ set_env() {
 set_env VOICE_CPU_HOST "${HOST}"
 set_env VOICE_CPU_PORT "${PORT}"
 set_env VOICE_CPU_KOKORO_VARIANT "${VARIANT}"
-set_env VOICE_CPU_MODELS_DIR "${SCRIPT_DIR}/models"
+set_env VOICE_CPU_MODELS_DIR "\"${MODELS_DIR}\""  # there can be a space in it
 
 if [ "${SETUP_SYSTEMD}" -eq 1 ] && command -v systemctl >/dev/null 2>&1 && is_root; then
   cat > "/etc/systemd/system/${SERVICE_NAME}.service" <<UNIT

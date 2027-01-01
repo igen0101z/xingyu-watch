@@ -1,6 +1,7 @@
 // Every call to the gateway goes through here: JSON in, JSON out, one kind of error with a readable reason.
 import { reactive } from "../vendor/vue.js";
 import { L } from "./lang/index.js";
+import { OURS } from "./ours.js";
 import { store } from "./store.js";
 
 // The key was changed, or the cookie has run out. Without a key there is nothing to sign in with, and the page says how to get one.
@@ -13,7 +14,7 @@ export async function api(path, body, method) {
   try {
     res = await fetch(path, {
       method: method || (body === undefined ? "GET" : "POST"),
-      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      headers: body === undefined ? OURS : { ...OURS, "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
   } catch (_) {
@@ -29,12 +30,12 @@ export async function api(path, body, method) {
 // Short messages at the bottom of the screen
 export const toasts = reactive([]);
 let count = 0;
-export function toast(text, bad = false) {
+export function toast(text, bad = false, stays = bad ? 6000 : 2800) {
   const item = { id: ++count, text, bad }, again = toasts.findIndex((t) => t.text === text);
   if (again >= 0) toasts.splice(again, 1); // the same words once are enough
   toasts.push(item);
   if (toasts.length > 3) toasts.shift();
-  setTimeout(() => { const at = toasts.findIndex((t) => t.id === item.id); if (at >= 0) toasts.splice(at, 1); }, bad ? 6000 : 2800);
+  setTimeout(() => { const at = toasts.findIndex((t) => t.id === item.id); if (at >= 0) toasts.splice(at, 1); }, stays);
 }
 
 // Runs an action. When it fails, the reason is shown instead of being lost.

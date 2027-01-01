@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>XingYu 星語</title>
+  <meta name="description" content="Check the time, stay for a chat. A little AI voice assistant for your watch. 看時間，順便聊兩句。手錶上的 AI 語音小助手。">
+  <meta name="theme-color" content="#0b1423">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="XingYu 星語">
+  <meta property="og:title" content="XingYu 星語">
+  <meta property="og:description" content="Check the time, stay for a chat. A little AI voice assistant for your watch. 看時間，順便聊兩句。手錶上的 AI 語音小助手。">
+  <meta property="og:url" content="https://igen0101z.github.io/xingyu-watch/">
+  <meta property="og:image" content="https://igen0101z.github.io/xingyu-watch/card.png">
+  <meta property="og:image:width" content="1280">
+  <meta property="og:image:height" content="640">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="canonical" href="https://igen0101z.github.io/xingyu-watch/">
+  <link rel="icon" href="favicon.png">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="stylesheet" href="fonts/fonts.css">
+  <link rel="stylesheet" href="demo.css">
+  <link rel="stylesheet" href="watch.css">
+  <script type="module" src="demo.js"></script>
+</head>
+<body>
+  <noscript>XingYu 星語: <a href="https://github.com/igen0101z/xingyu-watch">github.com/igen0101z/xingyu-watch</a></noscript>
+  <main>
+    <i class="disc"></i>
+    <i class="sheet"></i>
+    <svg class="star one" viewBox="-10 -10 20 20" aria-hidden="true"><path d="M0-10C.9-2.6 2.6-.9 10 0 2.6.9.9 2.6 0 10-.9 2.6-2.6.9-10 0-2.6-.9-.9-2.6 0-10Z"/></svg>
+    <svg class="star two" viewBox="-10 -10 20 20" aria-hidden="true"><path d="M0-10C.9-2.6 2.6-.9 10 0 2.6.9.9 2.6 0 10-.9 2.6-2.6.9-10 0-2.6-.9-.9-2.6 0-10Z"/></svg>
+
+    <header>
+      <div class="logo"><img src="mark.webp" alt="" width="36" height="36"><span data-text="name"></span></div>
+      <label class="language">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>
+        <select id="language" data-label="language">
+          <option value="zh-TW" lang="zh-TW">繁體中文</option>
+          <option value="zh-CN" lang="zh-CN">简体中文</option>
+          <option value="en" lang="en">English</option>
+        </select>
+      </label>
+    </header>
+
+    <!-- In the order of the one column: with the keyboard the page would jump to its end and back otherwise -->
+    <section class="stage"><div id="watch"></div></section>
+
+    <section class="who">
+      <h2 data-text="characters"></h2>
+      <div class="faces" id="faces" role="group" data-label="characters"></div>
+    </section>
+
+    <section class="talk">
+      <h2 data-text="questions"></h2>
+      <div class="questions" id="questions" role="group" data-label="questions"></div>
+      <p class="small" data-text="note"></p>
+    </section>
+
+    <section class="text">
+      <h1 data-text="headline"></h1>
+      <p data-text="about"></p>
+      <div class="buttons">
+        <a class="button main" id="install" data-text="install"></a>
+        <a class="button" href="https://github.com/igen0101z/xingyu-watch">GitHub</a>
+      </div>
+    </section>
+
+    <footer class="small">
+      <span><span data-text="artists"></span><a href="https://space.bilibili.com/4168597">ZipZipPipe</a><span data-text="and"></span><a href="https://space.bilibili.com/4456176">上善无形</a></span>
+      <span><span data-text="sheets"></span><a href="https://github.com/lmy414/ai-chan-sheets">lmy414/ai-chan-sheets</a><span data-text="changed"></span></span>
+      <span><span data-text="license"></span><a href="https://github.com/igen0101z/xingyu-watch-art">CC BY-NC-SA 4.0</a></span>
+      <span class="line" data-text="personal"></span>
+    </footer>
+  </main>
+</body>
+</html>

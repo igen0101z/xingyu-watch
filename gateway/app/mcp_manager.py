@@ -21,7 +21,7 @@ from . import config as _cfg_mod
 from .config import _url_origin_key
 from .lang import listed, tr
 from .language_rules import before_the_rules
-from .storage import InFile, backup_corrupt_file, load_json_safe, what_failed
+from .storage import InFile, backup_corrupt_file, is_there, load_json_safe, what_failed
 
 logger = logging.getLogger("watchbot.mcp")
 
@@ -984,8 +984,12 @@ def _try_compact_calendar_json(raw_text: str, *, now: datetime | None = None) ->
             en_dt, _ = _parse_iso_dt(ev.get("end"))
             if st_dt is not None:
                 rel = _relative_week_tag(st_dt.date(), today)
+                last = clock.last_day(st_dt, en_dt or st_dt)
                 if is_all_day:
-                    when = f"{st_dt:%Y-%m-%d}（{rel}）全天"
+                    until = f"～{last:%Y-%m-%d}（{_relative_week_tag(last, today)}）" if last > st_dt.date() else ""
+                    when = f"{st_dt:%Y-%m-%d}（{rel}）{until}全天"
+                elif last > st_dt.date():
+                    when = f"{st_dt:%Y-%m-%d}（{rel}）{st_dt:%H:%M}～{en_dt:%Y-%m-%d}（{_relative_week_tag(en_dt.date(), today)}）{en_dt:%H:%M}"
                 elif en_dt is not None and en_dt.date() == st_dt.date():
                     when = f"{st_dt:%Y-%m-%d}（{rel}）{st_dt:%H:%M}–{en_dt:%H:%M}"
                 elif en_dt is not None:
@@ -1084,7 +1088,7 @@ class McpManager(InFile):
     def _load(self) -> None:
         path = _resolve_mcp_servers_path()
         self._servers = {}
-        if not path.exists():
+        if not is_there(path):
             return
         raw, was_corrupt = load_json_safe(path, kind=(dict, list), log=logger)
         if was_corrupt:

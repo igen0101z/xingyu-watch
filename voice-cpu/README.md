@@ -5,7 +5,7 @@
 Speech for hosts with **no Mac and no graphics card**, running entirely on the CPU: Kokoro ONNX for synthesis and SenseVoice ONNX for recognition. It is separate from `gateway/`, and no models are downloaded unless you enable it.
 
 - It has an OpenAI-compatible API (`/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/models`) and a list of voices (`/v1/voices`).
-- It uses the **fp16** Kokoro models by default. They are half the size of the full ones, and on a CPU they were as fast and sounded as good in our tests. To use the full models, pass `--variant fp32` or set `VOICE_CPU_KOKORO_VARIANT=fp32`.
+- It uses the **fp16** Kokoro models by default. They are half the size of the full ones, and on a CPU they were as fast and sounded as good in our tests. To use the full models, pass `--variant fp32` (`-Variant fp32` on Windows) or set `VOICE_CPU_KOKORO_VARIANT=fp32`.
 - You can install only Chinese, only Japanese, or leave out recognition. Components you do not choose are not downloaded.
 
 ---
@@ -16,19 +16,38 @@ No models are stored in this repo. They are downloaded from their official relea
 
 | Component | Model | Download (fp16, default) | Download (fp32) | Source | License |
 |---|---|---|---|---|---|
-| `asr` | SenseVoice int8 (Chinese, Japanese, English, Korean, Cantonese) | about 163 MB | about 163 MB | [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), from [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice) | [**FunASR Model License**](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) (not open source; commercial use is allowed, but you must credit the authors and source and keep the model name) |
+| `asr` | SenseVoice int8 (Chinese, Japanese, English, Korean, Cantonese) | about 163 MB | about 163 MB | [sherpa-onnx asr-models](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), from [FunAudioLLM/SenseVoice](https://github.com/FunAudioLLM/SenseVoice) | [**FunASR Model License**](https://github.com/QwenAudio/SenseVoice/blob/main/MODEL_LICENSE.md) (not open source; commercial use is allowed, but you must credit the authors and source and keep the model name). [Silero VAD](https://github.com/snakers4/silero-vad), less than 1 MB, comes with it so that noise is not taken for a word: MIT |
 | `zh` | Kokoro v1.1-zh (100 Chinese voices, `zf_001` by default) | about 217 MB | about 379 MB | [kokoro-onnx model-files-v1.1](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1), with `config.json` from [Hugging Face](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh) | Apache-2.0 |
 | `ja` | Kokoro v1.0 (5 Japanese voices, `jf_alpha` by default; also the English voices, `af_heart` by default) | about 192 MB | about 354 MB | [kokoro-onnx model-files-v1.1](https://github.com/thewh1teagle/kokoro-onnx/releases/tag/model-files-v1.1) | Apache-2.0 |
 
 The pronunciation of English words comes from eSpeak NG and phonemizer (**GPL-3.0**). They are downloaded from PyPI with the other Python packages and are not part of this repo. There are no restrictions on using them yourself, but if you distribute an image with them installed, you must comply with GPL-3.0.
 
-All three components (fp16) are about **572 MB** in total. The Python packages are about 160 MB more to download and take up about 600 MB once installed.
+All three components (fp16) are about **572 MB** in total. The Python packages are about 160 MB more to download and take up 600 to 660 MB once installed.
 
 ---
 
 ## Install and remove
 
-### Option 1: Linux or a Proxmox VE container
+### Option 1: Windows
+
+Run this in the root of the repo. It lists the sizes and licenses, and asks what to install.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1
+
+# Or choose the components directly, such as recognition and Chinese only
+powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1 -Components asr,zh -Yes
+
+# Remove everything: the models and the virtual environment.
+# If the Gateway was using it, it goes back to text only
+powershell -ExecutionPolicy Bypass -File .\voice-cpu\uninstall.ps1
+```
+
+Close the Gateway before you install, change or remove it. After that, `start-windows.bat` starts the speech service together with the Gateway, and closing the window stops both. If the speech service does not start, the reason is in `voice-cpu\voice.log`.
+
+The speech packages need the Microsoft Visual C++ Runtime. If the computer does not have it, or has an old one, the installer downloads it from Microsoft (about 19 MB) and Windows asks for permission. Other programs use it as well, so `uninstall.ps1` does not remove it.
+
+### Option 2: Linux or a Proxmox VE container
 
 Run this as root to install a service that starts with the system. If you are not root, install `python3-venv` first; the installer then shows the command that starts the service.
 
@@ -48,10 +67,10 @@ cd voice-cpu
 ./uninstall.sh
 ```
 
-The speech packages only support Python 3.10 to 3.12. If your system has another version, such as 3.13 on Debian 13, the installer downloads Python 3.12 into this folder.
-The settings are in `voice-cpu/.env`. After changing them, run `systemctl restart watchbot-voice-cpu`, or restart the service yourself if you started it by hand.
+The speech packages only support Python 3.10 to 3.12. If your system has another version, such as 3.13 on Debian 13, the installer downloads a Python of its own into this folder.
+The settings are in `voice-cpu/.env`, and installing again keeps the precision, address, port and the folder of the models. After changing them, run `systemctl restart watchbot-voice-cpu`, or restart the service yourself if you started it by hand.
 
-### Option 2: Docker Compose (in the root of the repo)
+### Option 3: Docker Compose (in the root of the repo)
 
 ```bash
 # Only the Gateway: text chat, no speech models

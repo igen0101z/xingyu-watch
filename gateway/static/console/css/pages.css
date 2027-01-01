@@ -92,7 +92,8 @@ input[data-cut-start]:not(:focus) { direction: rtl; text-align: left; } /* v-mod
   .list.has-foot > .pick.is-last { flex: none; margin-top: 8px; }
 }
 @media (max-width: 760px) {
-  .actions .sub { flex: 1 0 100%; }
+  .actions .sub, .has-buttons > .grow { flex: 1 0 100%; }
+  .row.has-buttons { flex-wrap: wrap; justify-content: flex-end; gap: 8px; } /* more than one beside a text leaves it no room */
 }
 
 /* Stage 4 shared components: SideList, SaveBar, UsedBy, detail forms */

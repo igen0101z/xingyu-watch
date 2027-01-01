@@ -12,8 +12,9 @@ LONG = "這是一個名字很長很長的角色到二十個字為止"
 
 
 def requests_of(page) -> list[tuple[str, str, object]]:
+    """What the page changed. Connecting changes nothing, and it may still be on its way when a test begins to listen."""
     sent: list[tuple[str, str, object]] = []
-    page.on("request", lambda r: r.method != "GET" and "/api/" in r.url and sent.append((r.method, r.url.split("/api/")[1], r.post_data_json if r.post_data else None)))
+    page.on("request", lambda r: r.method != "GET" and "/api/" in r.url and not r.url.endswith("/auth/ticket") and sent.append((r.method, r.url.split("/api/")[1], r.post_data_json if r.post_data else None)))
     return sent
 
 

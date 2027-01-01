@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from app.context import format_service_error
 from app.muse_bridge import MuseBridgeClient
 from app.muse_sdk import link_client, muse_api
 from app.storage import NotSavedError
@@ -125,7 +126,7 @@ def task(status: str) -> dict[str, Any]:
     return {"type": "event", "event": "task.status", "payload": {"reply_to_message_id": "u", "status": status}}
 
 
-async def answer(folder: Path, events: list[dict[str, Any]], *, hangs: bool) -> str:
+async def answer(folder: Path, events: list[dict[str, Any]], *, hangs: bool, refuses: dict[str, Any] | None = None, where: str = "send") -> str:
     class Session:
         muse_name, _closed = "Luna", False
 
@@ -134,9 +135,13 @@ async def answer(folder: Path, events: list[dict[str, Any]], *, hangs: bool) -> 
             self.registered.set()
 
         async def open_side_chat(self, session_id: str) -> Any:
+            if where == "side chat":
+                raise link_client.HttpStreamError(refuses["status"], "/chat/subscribe")
             return link_client.SideChat(session_id=session_id, exists=True)
 
         async def subscribe_chat(self, _sid: Any = None, *, opened: asyncio.Event) -> Any:
+            if where == "subscribe":
+                raise link_client.HttpStreamError(refuses["status"], "/chat/subscribe")
             opened.set()
             await self.sent.wait()
             for event in events:
@@ -146,6 +151,8 @@ async def answer(folder: Path, events: list[dict[str, Any]], *, hangs: bool) -> 
 
         async def send_chat(self, *_a: Any, **_kw: Any) -> dict[str, Any]:
             self.sent.set()
+            if refuses:
+                return {"ok": False, **refuses}
             return {"ok": True, "status": 200, "response": {"result": {"message_id": "u", "session_id": "main"}}}
 
     client = client_with(folder)
@@ -154,7 +161,7 @@ async def answer(folder: Path, events: list[dict[str, Any]], *, hangs: bool) -> 
         return Session()
 
     client.ensure_connected = connected  # type: ignore[method-assign]
-    return await client.stream_chat_turn("幾點？", timeout=0.6)
+    return await client.stream_chat_turn("幾點？", timeout=0.6, session_id="side" if where == "side chat" else "")
 
 
 HALF, WHOLE = said("明天三"), said("明天三點", "delta.message_done")
@@ -169,3 +176,23 @@ def test_half_an_answer_is_not_an_answer(tmp_path: Path, events: list[dict[str, 
 @pytest.mark.parametrize("events, hangs", [([HALF, WHOLE, task("completed")], True), ([HALF, WHOLE], False), ([HALF, WHOLE], True), ([HALF, task("completed")], True), ([HALF, WHOLE, task("failed")], True)])
 def test_a_whole_answer_still_is(tmp_path: Path, events: list[dict[str, Any]], hangs: bool) -> None:
     assert asyncio.run(answer(tmp_path, events, hangs=hangs)).startswith("明天三")
+
+
+@pytest.mark.parametrize("where", ["send", "subscribe", "side chat"])
+@pytest.mark.parametrize("status, says", [(503, "對話模型暫時無法使用（503）"), (529, "對話模型暫時無法使用（529）"), (429, "對話模型已達用量上限或請求過於頻繁（429）"), (500, "對話模型發生內部錯誤（500）"), (403, "Muse 拒絕對話請求：HTTP 403")])
+def test_why_muse_does_not_answer(tmp_path: Path, where: str, status: int, says: str) -> None:
+    refuses = {"status": status, "response": {"error": {"message": "Limit 5 at 10.0.0.7:9900"}}}
+    with pytest.raises(RuntimeError) as failed:
+        asyncio.run(answer(tmp_path, [], hangs=True, refuses=refuses, where=where))
+    explained = {429: "：Limit 5 at <url>", 403: " (Limit 5 at <url>)"}.get(status, "") if where == "send" else ""
+    assert format_service_error(failed.value, kind="llm") == says + explained
+
+
+def test_why_muse_was_not_reached(tmp_path: Path) -> None:
+    def no_machines(*_a: Any) -> Any:
+        raise OSError("cannot reach wss://example.com/vm?token=abc at 10.0.0.7:9900")
+
+    client = client_with(tmp_path)
+    client._api.fetch_vms_with_status = no_machines
+    client.import_bundle(bundle=bundle("A"))
+    assert asyncio.run(client.test_connection())["error"] == "連線測試失敗：cannot reach <url> at <url>"

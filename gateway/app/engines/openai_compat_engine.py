@@ -35,12 +35,15 @@ from ..model_profiles import (
     is_local_endpoint,
     is_openai_official,
     missing_model_message,
+    nothing_left,
+    refused_for_content,
     rejected_limit_field,
     rejects_temperature,
     rename_limit_field,
     reply_limit_field,
 )
 from ..profiles import CharacterProfile, ProfileManager, annotate_user_message_with_time
+from ..storage import key_in_use
 from ..usage_billing import XAI_USD_TICKS_PER_DOLLAR, estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
     LOCAL_WEB_SEARCH_HINT,
@@ -56,7 +59,8 @@ from .base import (
 )
 from ..voice_service import VoiceService, explain_service_error
 from .history import for_model
-from .reply_pipeline import ReplyPipeline, reason_for_log
+from .refused_tools import ONE_OF_THEM, RefusedTools, about_one_tool, takes_no_search, takes_no_tools
+from .reply_pipeline import ReplyPipeline, no_tool_now, reason_for_log
 
 logger = logging.getLogger("watchbot.openai_compat")
 
@@ -131,6 +135,11 @@ XAI_WEB_SEARCH_HINT = (
     "即使搜尋結果是中文或英文，最終回覆仍必須嚴格遵守目前的語言模式與輸出格式（日語模式務必翻成純日語，雙語模式每行嚴格使用 `純日語||台灣繁體中文`）。"
 )
 
+# Some models or regions only have the other one
+XAI_WITHOUT_X_HINT = (
+    XAI_WEB_SEARCH_HINT.replace("與 X 動態查詢", "查詢").replace("與 X 社群動態搜尋（x_search）", "").replace("、X 熱門話題或", "或").replace(" 或 x_search", "")
+)
+
 
 def inject_web_search_hint(
     messages: list[dict[str, str]],
@@ -170,6 +179,7 @@ class OpenAICompatEngine(VoiceEngine):
         self._profile_mgr = profile_mgr
         self._model_mgr = model_mgr
         self._mcp_mgr = mcp_mgr
+        self._refused_tools = RefusedTools()
         self._http_client: httpx.AsyncClient | None = None
 
     @property
@@ -233,6 +243,7 @@ class OpenAICompatEngine(VoiceEngine):
 
     @staticmethod
     def _headers(api_key: str) -> dict[str, str]:
+        key_in_use.set(api_key)
         h = {"Content-Type": "application/json"}
         if api_key and api_key != "not-needed":
             h["Authorization"] = f"Bearer {api_key}"
@@ -365,20 +376,43 @@ class OpenAICompatEngine(VoiceEngine):
             strip_final_text=False,
             logger_obj=logger,
         ) as pipeline:
+            def _what_it_reads(*, tools: bool) -> list[dict[str, Any]]:
+                out = for_model(messages, speech)
+                if not tools:
+                    return out
+                if use_native_search:
+                    out = inject_web_search_hint(
+                        out,
+                        hint_text=fitting(XAI_WITHOUT_X_HINT if xai_drop_x_search else XAI_WEB_SEARCH_HINT if xai_official else DEEPSEEK_WEB_SEARCH_HINT, speech),
+                    )
+                elif use_searxng_search:
+                    out = inject_local_web_search_hint(
+                        out,
+                        hint_text=fitting(LOCAL_WEB_SEARCH_HINT, speech),
+                    )
+                if mcp_tools:
+                    out = inject_mcp_prompt_hint_into_messages(out, mcp_tools)
+                return out
+
+            def _tools_refused(error_text: str) -> None:
+                """Of the first round. Later the model has used one, and what it found is among the messages."""
+                nonlocal effective_messages
+                effective_messages = _what_it_reads(tools=False)
+                if takes_no_tools(error_text, model):
+                    refused_now.append(offered)
+                elif about_one_tool(error_text, model):
+                    refused_now.append(RefusedTools.about(offered[0], base_url, model, ONE_OF_THEM, mcp_tool_names))
+
             await callbacks.on_status("thinking")
-            effective_messages = for_model(messages, speech)
-            if use_native_search:
-                effective_messages = inject_web_search_hint(
-                    effective_messages,
-                    hint_text=fitting(XAI_WEB_SEARCH_HINT if xai_official else DEEPSEEK_WEB_SEARCH_HINT, speech),
-                )
-            elif use_searxng_search:
-                effective_messages = inject_local_web_search_hint(
-                    effective_messages,
-                    hint_text=fitting(LOCAL_WEB_SEARCH_HINT, speech),
-                )
-            if mcp_tools:
-                effective_messages = inject_mcp_prompt_hint_into_messages(effective_messages, mcp_tools)
+            offered = RefusedTools.about(mp.id if mp is not None else "", base_url, model, "native" if use_native_search else "searxng" if use_searxng_search else "", mcp_tool_names)
+            x_alone = RefusedTools.about(mp.id if mp is not None else "", base_url, model, "x_search", ())
+            xai_drop_x_search = use_xai_responses and x_alone in self._refused_tools
+            refused_now: list[tuple] = []
+            stripped_fields: set[str] = set()
+            if offered in self._refused_tools:
+                stripped_fields.add("tools")
+                await self._refused_tools.tell(offered, callbacks)
+            effective_messages = _what_it_reads(tools="tools" not in stripped_fields)
 
             client = self._get_http_client()
             headers = self._headers(api_key)
@@ -388,15 +422,13 @@ class OpenAICompatEngine(VoiceEngine):
             server_out_tokens = 0
             server_cost_usd = 0.0
             has_server_usage = False
-            stop_reason = ""
+            stop_reason, refused = "", False
             payload: dict[str, Any] = {}
 
             if use_xai_responses:
                 responses_url = f"{base_url}/responses"
                 xai_mcp_tools = format_mcp_tools_xai_responses(mcp_tools)
                 responses_input: list[dict[str, Any]] = list(effective_messages)
-                xai_stripped_fields: set[str] = set()
-                xai_drop_x_search = False
                 max_xai_rounds = 2 if mcp_tools else 0
 
                 async def _consume_xai_responses(req_payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -409,7 +441,7 @@ class OpenAICompatEngine(VoiceEngine):
                             body = await resp.aread()
                             body_text = body.decode("utf-8", errors="ignore")
                             ctype = (getattr(resp, "headers", None) or {}).get("content-type", "")
-                            if classify_llm_http_error(400, body_text, content_type=ctype, model=model) == "model_not_found":
+                            if refused_for_content(body_text) or classify_llm_http_error(400, body_text, content_type=ctype, model=model) == "model_not_found":
                                 raise LLMHTTPError(400, body_text, content_type=ctype, model=model)
                             body_l = body.lower()
                             if "tools" in req_payload and (b"x_search" in body_l or b"web_search" in body_l or b"tool" in body_l or b"function" in body_l):
@@ -422,8 +454,8 @@ class OpenAICompatEngine(VoiceEngine):
                         if resp.status_code != 200:
                             body = await resp.aread()
                             body_text = body.decode("utf-8", errors="ignore")
-                            if _is_transient_overload_error(resp.status_code, body_text[:240]):
-                                raise _RetryTransientOverload(resp.status_code, body_text[:240])
+                            if _is_transient_overload_error(resp.status_code, body_text):
+                                raise _RetryTransientOverload(resp.status_code, body_text)
                             raise LLMHTTPError(
                                 resp.status_code,
                                 body_text,
@@ -441,6 +473,8 @@ class OpenAICompatEngine(VoiceEngine):
                             except json.JSONDecodeError:
                                 continue
                             ev_type = str(ev.get("type") or "")
+                            if ev_type not in ("response.failed", "error"):
+                                await self._refused_tools.confirm(refused_now, callbacks)
                             if "search" in ev_type:
                                 used_web_search = True
                                 if ev_type.endswith(".completed") or ev_type.endswith(".searching"):
@@ -505,9 +539,9 @@ class OpenAICompatEngine(VoiceEngine):
                                             pass
                                 break
                             elif ev_type in ("response.failed", "error"):
-                                err_obj = ev.get("error") or (ev.get("response") or {}).get("error") or {}
-                                msg = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
-                                raise RuntimeError(f"xAI Responses error: {msg or ev_type}")
+                                err_obj = ev.get("error") or (ev.get("response") or {}).get("error")
+                                err_obj = err_obj or {k: ev[k] for k in ("code", "message") if ev.get(k)}  # without a box of its own
+                                raise error_in_stream({"error": err_obj}, model) or broken_off()
                         else:
                             raise broken_off()
                     return [fn_calls_by_id[cid] for cid in fn_call_order if fn_calls_by_id[cid].get("name")]
@@ -527,7 +561,7 @@ class OpenAICompatEngine(VoiceEngine):
                         "stream": True,
                         "store": False,
                     }
-                    for sf in xai_stripped_fields:
+                    for sf in stripped_fields:
                         payload.pop(sf, None)
 
                     xai_fn_calls: list[dict[str, Any]] = []
@@ -535,6 +569,11 @@ class OpenAICompatEngine(VoiceEngine):
                     for _attempt in range(6):
                         try:
                             xai_fn_calls = await _consume_xai_responses(payload)
+                            break
+                        except LLMHTTPError as exc:
+                            if not exc.refused:
+                                raise
+                            stop_reason, refused = "content_filter", True  # what came before it was shown already
                             break
                         except _RetryTransientOverload as ov_exc:
                             if xai_overload_retries < len(TRANSIENT_OVERLOAD_BACKOFFS):
@@ -550,7 +589,7 @@ class OpenAICompatEngine(VoiceEngine):
                                 )
                                 await asyncio.sleep(delay)
                                 continue
-                            raise RuntimeError(f"HTTP {ov_exc.status_code}: {ov_exc.detail}") from ov_exc
+                            raise LLMHTTPError(ov_exc.status_code, ov_exc.detail, model=model) from ov_exc
                         except _RetryStripField as retry_exc:
                             logger.warning(
                                 "xAI Responses [%s] rejected '%s'; retrying without it.",
@@ -560,13 +599,21 @@ class OpenAICompatEngine(VoiceEngine):
                             if retry_exc.field == "tools" and any(t.get("type") == "x_search" for t in payload.get("tools", [])):
                                 xai_drop_x_search = True
                                 payload["tools"] = [{"type": "web_search"}] + (xai_mcp_tools if round_idx < max_xai_rounds else [])
+                                if takes_no_search(retry_exc.detail, model, "x_search"):
+                                    refused_now.append(x_alone)
+                                if round_idx == 0:
+                                    effective_messages = _what_it_reads(tools=True)
+                                    responses_input = payload["input"] = list(effective_messages)
                             else:
-                                xai_stripped_fields.add(retry_exc.field)
+                                stripped_fields.add(retry_exc.field)
                                 payload.pop(retry_exc.field, None)
+                                if retry_exc.field == "tools" and round_idx == 0:
+                                    _tools_refused(retry_exc.detail)
+                                    responses_input = payload["input"] = list(effective_messages)
                     else:
                         xai_fn_calls = await _consume_xai_responses(payload)
 
-                    if not xai_fn_calls or not mcp_tools or round_idx >= max_xai_rounds:
+                    if not xai_fn_calls or no_tool_now(stop_reason) or not mcp_tools or round_idx >= max_xai_rounds:
                         break
 
                     await pipeline.reset_for_tool_round(clear_buffers=True)
@@ -615,7 +662,7 @@ class OpenAICompatEngine(VoiceEngine):
                             body_l = body.lower()
                             body_text = body.decode("utf-8", errors="ignore")
                             ctype = (getattr(resp, "headers", None) or {}).get("content-type", "")
-                            if classify_llm_http_error(resp.status_code, body_text, content_type=ctype, model=model) == "model_not_found":
+                            if refused_for_content(body_text) or classify_llm_http_error(resp.status_code, body_text, content_type=ctype, model=model) == "model_not_found":
                                 raise LLMHTTPError(resp.status_code, body_text, content_type=ctype, model=model)
                             # These two name the field they are about, so they come before the guesses below:
                             # "unsupported" alone would switch off the wrong thing
@@ -625,7 +672,7 @@ class OpenAICompatEngine(VoiceEngine):
                             if rejects_temperature(req_payload, body_text):
                                 raise _RetryStripField("temperature", body_text)
                             if "tools" in req_payload and (
-                                b"tool" in body_l or b"deepseek_web_search" in body_l or b"function" in body_l
+                                b"tool" in body_l or b"deepseek_web_search" in body_l or b"function" in body_l or takes_no_tools(body_text, model)
                             ):
                                 raise _RetryStripField("tools", body_text)
                             for think_field in ("reasoning_effort", "chat_template_kwargs", "thinking"):
@@ -649,8 +696,10 @@ class OpenAICompatEngine(VoiceEngine):
                         if resp.status_code != 200:
                             body = await resp.aread()
                             body_text = body.decode("utf-8", errors="ignore")
-                            if _is_transient_overload_error(resp.status_code, body_text[:240]):
-                                raise _RetryTransientOverload(resp.status_code, body_text[:240])
+                            if _is_transient_overload_error(resp.status_code, body_text):
+                                raise _RetryTransientOverload(resp.status_code, body_text)
+                            if "tools" in req_payload and resp.status_code in (404, 500) and takes_no_tools(body_text, model):  # OpenRouter, llama.cpp
+                                raise _RetryStripField("tools", body_text)
                             raise LLMHTTPError(
                                 resp.status_code,
                                 body_text,
@@ -669,6 +718,7 @@ class OpenAICompatEngine(VoiceEngine):
                                 continue
                             if (failed := error_in_stream(chunk, model)) is not None:
                                 raise failed
+                            await self._refused_tools.confirm(refused_now, callbacks)
                             usage_obj = chunk.get("usage")
                             if isinstance(usage_obj, dict):
                                 pt = int(usage_obj.get("prompt_tokens") or usage_obj.get("input_tokens") or 0)
@@ -682,11 +732,13 @@ class OpenAICompatEngine(VoiceEngine):
                                 continue
                             choice0 = choices[0]
                             fr = choice0.get("finish_reason")
-                            if fr:
+                            delta = choice0.get("delta") or {}
+                            if delta.get("refusal"):  # the model says no here instead of in the answer, and ends with "stop" like always
+                                stop_reason = "refusal"
+                            elif fr and stop_reason != "refusal":
                                 stop_reason = str(fr)
                             if ended_badly(fr):
                                 raise broken_off()
-                            delta = choice0.get("delta") or {}
                             if delta.get("server_tool_calls") or delta.get("annotations"):
                                 if not used_web_search:
                                     search_calls = max(search_calls, 1)
@@ -743,7 +795,6 @@ class OpenAICompatEngine(VoiceEngine):
                 oai_mcp_tools = format_mcp_tools_openai(mcp_tools)
                 has_client_tools = use_searxng_search or bool(oai_mcp_tools)
                 max_tool_rounds = 2 if has_client_tools else 0
-                stripped_fields: set[str] = set()
                 openai_official = is_openai_official(base_url, preset_key)
                 limit_field = reply_limit_field(base_url, preset_key)
                 limit_renamed = False
@@ -792,6 +843,11 @@ class OpenAICompatEngine(VoiceEngine):
                         try:
                             tool_calls, round_raw_text = await _consume_sse(payload)
                             break
+                        except LLMHTTPError as exc:
+                            if not exc.refused:
+                                raise
+                            stop_reason, refused = "content_filter", True  # what came before it was shown already
+                            break
                         except _RetryTransientOverload as ov_exc:
                             if overload_retries < len(TRANSIENT_OVERLOAD_BACKOFFS):
                                 delay = TRANSIENT_OVERLOAD_BACKOFFS[overload_retries]
@@ -806,7 +862,7 @@ class OpenAICompatEngine(VoiceEngine):
                                 )
                                 await asyncio.sleep(delay)
                                 continue
-                            raise RuntimeError(f"HTTP {ov_exc.status_code}: {ov_exc.detail}") from ov_exc
+                            raise LLMHTTPError(ov_exc.status_code, ov_exc.detail, model=model) from ov_exc
                         except _RetryStripField as retry_exc:
                             logger.warning(
                                 "OpenAI-compat [%s] rejected '%s'; retrying without it.",
@@ -834,12 +890,15 @@ class OpenAICompatEngine(VoiceEngine):
                                 payload.pop(retry_exc.field, None)
                                 if retry_exc.field == "tools":
                                     payload.pop("tool_choice", None)
+                                    if round_idx == 0:
+                                        _tools_refused(retry_exc.detail)
+                                        round_messages = payload["messages"] = list(effective_messages)
                                 if openai_official and retry_exc.field == "reasoning_effort":
                                     payload[limit_field] = max(max_tokens, THINKING_REPLY_LIMIT)
                     else:
                         tool_calls, round_raw_text = await _consume_sse(payload)
 
-                    if not tool_calls or not (use_searxng_search or ds_fallback_searxng or oai_mcp_tools) or round_idx >= max_tool_rounds:
+                    if not tool_calls or no_tool_now(stop_reason) or not (use_searxng_search or ds_fallback_searxng or oai_mcp_tools) or round_idx >= max_tool_rounds:
                         break
 
                     await pipeline.reset_for_tool_round(clear_buffers=True)
@@ -899,7 +958,10 @@ class OpenAICompatEngine(VoiceEngine):
                     "estimated": not has_server_usage,
                 }
 
-            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=_build_usage)
+            # nothing is estimated for a question that was refused at once
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            wanted = bool(xai_fn_calls if use_xai_responses else tool_calls)
+            result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=wanted)
             logger.info(
                 "OpenAI-compat [%s] done | stop=%s search=%s ttft=%.2fs first_audio=%s total=%.2fs",
                 model,
@@ -951,14 +1013,14 @@ TRANSIENT_OVERLOAD_BACKOFFS: tuple[float, ...] = (1.2, 2.2)
 def _is_transient_overload_error(status_code: int, body_text: str = "") -> bool:
     """Return True for short-lived capacity/rate spikes (e.g. Z.ai 429 code 1305, HTTP 502/503/504/529).
 
-    Never retries permanent billing/quota exhaustion (e.g. Z.ai 1113 Insufficient balance) or auth errors.
+    Never retries permanent billing/quota exhaustion (e.g. Z.ai 1113 Insufficient balance, 1308 usage limit) or auth errors.
     """
     if status_code in (502, 503, 504, 529):
         return True
     if status_code == 429:
-        low = (body_text or "").lower()
-        permanent_markers = ("1113", "insufficient", "balance", "recharge", "billing", "credit", "quota")
-        if any(m in low for m in permanent_markers):
+        low = (body_text or "")[:240].lower()
+        permanent_markers = ("insufficient", "balance", "recharge", "billing", "credit", "quota")
+        if nothing_left(body_text) or any(m in low for m in permanent_markers):
             return False
         return True
     return False

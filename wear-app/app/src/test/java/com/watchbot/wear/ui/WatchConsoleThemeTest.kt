@@ -5,6 +5,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.pow
 
 class WatchConsoleThemeTest {
 
@@ -48,12 +49,35 @@ class WatchConsoleThemeTest {
         }
     }
 
-    /** The heading of the badge on the main screen, which is 0C1222. Mixing a black colour with white gave 86 here. */
+    /**
+     * A message and the badge under the clock (A-M18): the box lets a little of the drawing through, and must be readable
+     * on white clothes as well as on black ones, whatever colour the character has. The heading of the badge has the accent.
+     */
     @Test
-    fun theAccentIsLightEnoughToReadHoweverDarkTheColourIs() {
-        for (hex in listOf("#000000", "#1e1b4b", "#3b0764", "#072ff2", "#3b82f6", "#ffffff")) {
-            assertTrue(hex, approxLuma(WatchConsoleTheme.paletteFor(hex).acc) > 160)
+    fun theWordsInABoxCanBeReadOnAnyClothesAndInAnyColour() {
+        for (hex in listOf("#000000", "#1e1b4b", "#3b0764", "#072ff2", "#3b82f6", "#e11d48", "#ea580c", "#8b8b95", "#eab308", "#22c55e", "#ffffff")) {
+            val colors = WatchConsoleTheme.paletteFor(hex)
+            for (clothes in listOf(0xFFFFFFFF.toInt(), 0xFF000000.toInt())) {
+                val box = over(WatchConsoleTheme.boxColor(colors), clothes)
+                assertTrue("$hex: words", contrast(WatchConsoleTheme.boxText(colors), box) > 7.0)
+                assertTrue("$hex: heading", contrast(colors.acc, box) > 4.5)
+            }
         }
+    }
+
+    private fun over(color: Int, below: Int): Int {
+        val part = (color ushr 24) / 255.0
+        fun mix(shift: Int) = (((color shr shift) and 0xFF) * part + ((below shr shift) and 0xFF) * (1 - part)).toInt()
+        return (0xFF shl 24) or (mix(16) shl 16) or (mix(8) shl 8) or mix(0)
+    }
+
+    /** As in the WCAG, 1 to 21. */
+    private fun contrast(a: Int, b: Int): Double {
+        fun light(c: Int): Double {
+            fun part(shift: Int) = (((c shr shift) and 0xFF) / 255.0).let { if (it <= 0.04045) it / 12.92 else ((it + 0.055) / 1.055).pow(2.4) }
+            return 0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+        }
+        return (maxOf(light(a), light(b)) + 0.05) / (minOf(light(a), light(b)) + 0.05)
     }
 
     @Test

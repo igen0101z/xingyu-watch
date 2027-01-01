@@ -35,20 +35,6 @@ PORTS = itertools.count(21000 + 1500 * int("".join(c for c in os.environ.get("PY
 CHROME = ["--enable-unsafe-swiftshader", "--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"]
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """`WATCHBOT_UI_PART=2/4` runs every fourth browser test, beginning with the second: CI shares them out among several
-    machines. One after the other, so that the slow ones, which stand together, do not all go to the same machine."""
-    if not (part := os.environ.get("WATCHBOT_UI_PART")):
-        return
-    number, parts = map(int, part.split("/"))
-    if not 1 <= number <= parts:
-        raise pytest.UsageError(f"WATCHBOT_UI_PART={part}: there is no such part")
-    here = [item for item in items if item.path.is_relative_to(Path(__file__).parent)]
-    others = {id(item) for i, item in enumerate(here) if i % parts != number - 1}
-    config.hook.pytest_deselected(items=[item for item in items if id(item) in others])
-    items[:] = [item for item in items if id(item) not in others]
-
-
 def is_free(port: int) -> bool:
     with socket.socket() as s:
         try:

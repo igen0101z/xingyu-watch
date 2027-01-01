@@ -7,9 +7,11 @@ import androidx.annotation.StringRes
 import com.watchbot.wear.R
 import com.watchbot.wear.avatar.AvatarEmotion
 import com.watchbot.wear.avatar.BotStatus
+import com.watchbot.wear.ui.AddressEntry
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -57,7 +59,8 @@ interface GatewayListener {
     fun onRigUpdated(avatarId: String, version: Long)
     fun onRigDeleted(avatarId: String)
     fun onEmotion(emotion: AvatarEmotion)
-    fun onSubtitle(text: String, append: Boolean, final: Boolean)
+    /** [system]: the Gateway says this, not the character. */
+    fun onSubtitle(text: String, append: Boolean, final: Boolean, system: Boolean)
     fun onAudioStart(sampleRate: Int)
     fun onAudioCue(text: String)
     fun onAudioChunk(pcmBytes: ByteArray)
@@ -162,6 +165,18 @@ class GatewayClient(
             } else {
                 normalizedUrl
             }
+        }
+
+        /** [raw] as somebody typed it, ready to be used. Empty when nothing was typed, null when it can never be an address. */
+        fun addressToUse(raw: String): String? {
+            val typed = AddressEntry.tidy(raw)
+            if (typed.isEmpty()) return ""
+            val url = normalizeWsUrl(typed)
+            if (":/" in url.substringAfter("://")) return null // http:/192.168.1.50 would become a place called "http"
+            val host = url.replaceFirst("ws", "http", ignoreCase = true).toHttpUrlOrNull()?.host ?: return null
+            if (!host.all { it.isLetterOrDigit() || it in ".-_:" }) return null // OkHttp takes 192.168.1,50 for a name
+            val onlyNumbers = host.all { it.isDigit() || it == '.' } // with one missing or too large it would count as a name
+            return url.takeUnless { onlyNumbers && parseIpv4Octets(host) == null }
         }
 
         fun isLanHost(rawHost: String): Boolean {
@@ -352,7 +367,7 @@ class GatewayClient(
                 list.add(this.remoteUrl)
             }
         }
-        candidates = list
+        candidates = list.filter { addressToUse(it) != null } // trying the others again and again would not help
         // If we were already happily connected on remote WSS, try it first unless LAN was explicitly requested
         val stickyIdx = if (!forceRemote && lastConnectedUrl.isNotEmpty()) {
             candidates.indexOfFirst { it.equals(lastConnectedUrl, ignoreCase = true) }.coerceAtLeast(0)
@@ -368,6 +383,9 @@ class GatewayClient(
         closeSocketInternal()
         if (candidates.isNotEmpty()) {
             openSocket()
+        } else if (list.isNotEmpty()) {
+            listener.onConnectionChanged(false)
+            listener.onAddressRefused(R.string.address_invalid)
         }
     }
 
@@ -721,6 +739,7 @@ class GatewayClient(
                     text = json.optString("text", ""),
                     append = json.optBoolean("append", false),
                     final = json.optBoolean("final", false),
+                    system = json.optBoolean("system", false),
                 )
             }
             "audio_start" -> {

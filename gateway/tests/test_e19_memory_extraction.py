@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import time
 from types import SimpleNamespace
+from typing import Any
 
 import httpx
 import pytest
@@ -16,6 +17,7 @@ from fastapi.testclient import TestClient
 from app.config import GatewaySettings
 from app.main import create_app
 from app.memory_store import MemoryExtractor, MemoryStore
+from app.model_profiles import LLMHTTPError
 from app.voice_service import format_service_error
 
 
@@ -255,7 +257,7 @@ def test_e19_after_a_restart_reading_goes_on_where_it_stopped(tmp_path: Path) ->
 
 def test_e19_without_a_record_only_this_run_is_read(tmp_path: Path) -> None:
     """Right after the update there is no record yet: old messages stay as they are, everything said since is read."""
-    long_ago, now = time.time() - 86400, time.time() + 1
+    long_ago, now = time.time() - 86400, time.time() + 60
     history = [{**m, "timestamp": long_ago} for m in _make_history([(f"昨天的第{i}句", "好") for i in range(1, 51)])]
     history += [{**m, "timestamp": now} for m in _make_history([("今天的第1句話", "好")], start_id=101)]
     seen_prompts: list[str] = []
@@ -409,7 +411,7 @@ def test_who_was_deleted_meanwhile_leaves_no_run(tmp_path: Path) -> None:
 
     store, extractor = _build_extractor(tmp_path, _make_history([("我養了一隻橘貓", "好可愛")]), _llm)
     asyncio.run(extractor.extract_recent("testbot"))
-    assert store.stats()["runs"] == {}
+    assert store.stats()["runs"] == {} and store.extract_progress("testbot") == ""
 
 
 def test_nothing_is_kept_of_a_conversation_that_was_cleared_meanwhile(tmp_path: Path) -> None:
@@ -508,6 +510,247 @@ def test_a_summary_of_a_cleared_conversation_does_not_come_back() -> None:
     summarizer._extractor.call_lightweight_llm = _clears
     assert asyncio.run(summarizer.summarize_overflow("qianwen", keep_turns=4, force=True))["updated"] is False
     assert hub.get_session_summary("qianwen")["summary"] == ""
+
+
+def _long_talk(count: int, refused: tuple[int, ...] = ()) -> tuple[Any, Any, list[list[int]]]:
+    """A conversation with this many messages, and the numbers of those that each request for a summary had in it."""
+    app, asked = create_app(), []
+    hub, summarizer = app.state.hub, app.state.context_summarizer
+    for n in range(count):
+        asyncio.run(hub.add_message("assistant" if n % 2 else "user", f"第{n}句。", profile_id="qianwen", refused=n in refused))
+
+    async def _model(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        asked.append([n for n in range(count) if f"第{n}句。" in prompt])
+        return f"大意 {len(asked)}", "omlx"
+
+    summarizer._extractor.call_lightweight_llm = _model
+    return hub, summarizer, asked
+
+
+def _summarize(summarizer: Any, **how: Any) -> dict[str, Any]:
+    return asyncio.run(summarizer.summarize_overflow("qianwen", **{"keep_turns": 4, **how}))
+
+
+@pytest.mark.parametrize(("waiting", "force", "parts"), [
+    (11, False, []),
+    (12, False, [12]),
+    (24, False, [24]),
+    (30, False, [24]),  # the last six wait for more, as they would have without the others
+    (30, True, [24, 6]),
+    (40, False, [24, 16]),
+    (96, False, [24, 24, 24, 24]),
+])
+def test_a_summary_leaves_out_nothing(waiting: int, force: bool, parts: list[int]) -> None:
+    """After a while without the model for it there is more than fits into one request."""
+    hub, summarizer, asked = _long_talk(waiting + 8)
+    res = _summarize(summarizer, force=force)
+    assert [len(part) for part in asked] == parts
+    assert sum(asked, []) == list(range(sum(parts)))
+    assert (res["ok"], res["updated"]) == (True, bool(parts))
+    assert hub.get_session_summary("qianwen")["summarized_count"] == sum(parts)
+    assert len(hub.get_overflow_for_summary("qianwen", keep_turns=4)[0]) == waiting - sum(parts)
+    if parts:
+        assert res["summary_state"]["summary"] == f"大意 {len(parts)}" and "reason" not in res
+    assert _summarize(summarizer, force=force)["updated"] is False and len(asked) == len(parts)
+
+
+def test_a_summary_goes_past_what_was_refused() -> None:
+    left_out = (0, 22, 23, 24, 25, 46, 47, 48, 70, 71)  # also at the ends of the parts
+    hub, summarizer, asked = _long_talk(80, refused=left_out)
+    _summarize(summarizer)
+    assert sum(asked, []) == [n for n in range(72) if n not in left_out] and [len(part) for part in asked] == [24, 24, 14]
+    assert hub.get_session_summary("qianwen")["summarized_count"] == 62
+    assert hub.get_overflow_for_summary("qianwen", keep_turns=4)[0] == []
+
+
+@pytest.mark.parametrize("why", ["away", "empty", "cleared", "deleted", "switched off", "cancelled", "no model"])
+def test_what_was_summarized_stays_when_the_rest_cannot_be(why: str) -> None:
+    hub, summarizer, asked = _long_talk(80)
+    model, get_profile, settings = summarizer._extractor.call_lightweight_llm, summarizer._get_profile, summarizer._get_settings()
+
+    async def _second_fails(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        answer = await model(prompt, profile_id=profile_id)
+        if len(asked) != 2:
+            return answer
+        if why == "away":
+            raise httpx.ConnectError("refused")
+        if why == "cancelled":
+            raise asyncio.CancelledError
+        if why == "cleared":
+            await hub.clear_history("qianwen")
+        if why == "deleted":
+            summarizer._get_profile = lambda _id: None
+        if why == "switched off":
+            settings.context_summary_enabled = False
+        return ("", "skip") if why == "no model" else ("", "omlx") if why == "empty" else answer
+
+    summarizer._extractor.call_lightweight_llm = _second_fails
+    if why == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            _summarize(summarizer)
+    else:
+        res = _summarize(summarizer)
+        assert res["ok"] is (why not in ("away", "empty")) and bool(res.get("error")) is not res["ok"]
+        assert res["updated"] is (why not in ("cleared", "deleted"))
+    assert len(asked) == 2  # a part that failed is not asked for again at once, and nothing after it
+
+    kept = hub.get_session_summary("qianwen")
+    if why == "cleared":
+        assert kept["summary"] == "" and kept["summarized_count"] == 0
+        return
+    assert kept["summary"] == "大意 1" and kept["summarized_count"] == 24
+    summarizer._get_profile, settings.context_summary_enabled = get_profile, True
+    _summarize(summarizer)
+    assert sum(asked[2:], []) == list(range(24, 72)) and hub.get_session_summary("qianwen")["summarized_count"] == 72
+
+
+def test_a_part_that_the_model_never_takes_does_not_stop_the_summary() -> None:
+    hub, summarizer, asked = _long_talk(40)
+    _refuses(summarizer, [3])
+    res = _summarize(summarizer)
+    assert res["ok"] is False and res["error"] and res["updated"] is False
+    assert [part[0] for part in asked] == [0] and hub.get_session_summary("qianwen")["summary"] == ""  # only eight after it
+    for n in range(40, 48):
+        asyncio.run(hub.add_message("user", f"第{n}句", profile_id="qianwen"))
+    res = _summarize(summarizer)
+    assert (res["ok"], res["updated"]) == (True, True) and "error" not in res
+    assert [part[:1] for part in asked] == [[0], [24]]  # the first ones are not sent again
+    assert hub.get_session_summary("qianwen")["summarized_count"] == 16
+    assert hub.get_overflow_for_summary("qianwen", keep_turns=4)[0] == []
+
+
+BY_ITS_RULES, SOME_SETTING = '{"error": {"code": "content_filter"}}', "{}"
+
+
+def _refuses(summarizer: Any, bad: Any, body: str = BY_ITS_RULES) -> None:
+    """The model takes no request that has one of these numbers in it."""
+    model = summarizer._extractor.call_lightweight_llm
+
+    async def _asked(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        answer = await model(prompt, profile_id=profile_id)
+        if any(f"第{n}句。" in prompt for n in bad):
+            raise LLMHTTPError(400, body)
+        return answer
+
+    summarizer._extractor.call_lightweight_llm = _asked
+
+
+def test_a_model_that_takes_nothing_is_asked_twice_at_most() -> None:
+    _, summarizer, asked = _long_talk(112)
+    _refuses(summarizer, range(112), SOME_SETTING)
+    res = _summarize(summarizer)
+    assert res["ok"] is False and res["updated"] is False and [part[0] for part in asked] == [0, 24]
+
+
+def test_a_long_scene_that_is_refused_does_not_stop_the_summary() -> None:
+    hub, summarizer, asked = _long_talk(120)
+    _refuses(summarizer, range(30, 80))
+    res = _summarize(summarizer)
+    assert (res["ok"], res["updated"]) == (True, True) and [part[0] for part in asked] == [0, 24, 48, 72, 96]
+    assert hub.get_session_summary("qianwen")["summarized_count"] == 24 + 16
+    assert hub.get_overflow_for_summary("qianwen", keep_turns=4)[0] == []
+
+
+def test_what_was_refused_at_the_end_is_not_done_yet() -> None:
+    hub, summarizer, asked = _long_talk(120)
+    _refuses(summarizer, range(40, 112))
+    for force, parts in ((False, [0, 24, 48, 72, 96]), (False, []), (True, [24, 48, 72, 96])):  # by hand all of it is tried again
+        asked.clear()
+        res = _summarize(summarizer, force=force)
+        assert [part[0] for part in asked] == parts and res["ok"] is (not parts)
+        assert hub.get_session_summary("qianwen")["summarized_count"] == 24
+
+
+def test_what_is_said_meanwhile_does_not_move_the_next_part() -> None:
+    hub, summarizer, asked = _long_talk(120)  # as many as are kept
+    _refuses(summarizer, [3])
+    model = summarizer._extractor.call_lightweight_llm
+
+    async def _somebody_talks(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        if not asked:
+            for n in (120, 121, 122):
+                await hub.add_message("user", f"第{n}句。", profile_id="qianwen")
+        return await model(prompt, profile_id=profile_id)
+
+    summarizer._extractor.call_lightweight_llm = _somebody_talks
+    _summarize(summarizer)
+    assert sum(asked[1:], []) == list(range(24, 115))
+
+
+@pytest.mark.parametrize(("body", "asked_for"), [
+    (BY_ITS_RULES, [(0, 11), (12, 23), (24, 35), (36, 47), (48, 59)]),
+    (SOME_SETTING, [(0, 11), (0, 23), (0, 23), (24, 35), (0, 23), (24, 47), (0, 23), (24, 47)]),
+])
+def test_what_was_refused_is_not_sent_again_after_every_answer(body: str, asked_for: list[tuple[int, int]]) -> None:
+    """Only when there is a batch of new ones. They go alone: with those that the content rules refused they would be refused as well."""
+    hub, summarizer, asked = _long_talk(8)
+    asked_numbers = lambda: [(part[0], part[-1]) for part in asked]  # noqa: E731
+    summarizer._debounce_sec = 0
+    summarizer._extractor._resolve_extraction_target = lambda *_a, **_k: ("omlx", SimpleNamespace(llm_model=using))
+    using = "small"
+
+    async def _say(first: int, last: int) -> None:
+        for n in range(first, last):
+            await hub.add_message("user", f"第{n}句。", profile_id="qianwen")
+            summarizer.maybe_schedule("qianwen", keep_turns=4)
+            if (task := summarizer._pending_tasks.get("qianwen")) is not None:
+                await task
+
+    async def _model(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        asked.append([n for n in range(80) if f"第{n}句。" in prompt])
+        raise LLMHTTPError(400, body)
+
+    summarizer._extractor.call_lightweight_llm = _model
+    asyncio.run(_say(8, 72))
+    assert asked_numbers() == asked_for
+    using = "another"  # it may well take them
+    asyncio.run(_say(72, 73))
+    assert asked_numbers()[len(asked_for)] == (0, 23)
+
+
+def test_another_model_in_the_middle_is_asked_as_well() -> None:
+    """What the one before had refused was left out, although nobody had asked the new one."""
+    hub, summarizer, asked = _long_talk(56)
+    model, using = summarizer._extractor.call_lightweight_llm, ["small"]
+    summarizer._extractor._resolve_extraction_target = lambda *_a, **_k: ("omlx", SimpleNamespace(llm_model=using[-1]))
+
+    async def _chosen_meanwhile(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        answer = await model(prompt, profile_id=profile_id)
+        if len(asked) == 1:
+            using.append("another")
+            raise LLMHTTPError(400, BY_ITS_RULES)
+        return answer
+
+    summarizer._extractor.call_lightweight_llm = _chosen_meanwhile
+    _summarize(summarizer)
+    assert sum(asked[1:], []) == list(range(48)) and hub.get_session_summary("qianwen")["summarized_count"] == 48
+
+
+@pytest.mark.parametrize("bad", [[], [3]])
+@pytest.mark.parametrize("was_on", [True, False])
+def test_a_summary_by_hand_is_not_kept_when_they_are_switched_off_meanwhile(was_on: bool, bad: list[int]) -> None:
+    """By hand it also works while they are off."""
+    hub, summarizer, asked = _long_talk(40)
+    _refuses(summarizer, bad)
+    model, settings = summarizer._extractor.call_lightweight_llm, summarizer._get_settings()
+    settings.context_summary_enabled = was_on
+
+    async def _switched_off(prompt: str, *, profile_id: str) -> tuple[str, str]:
+        settings.context_summary_enabled = False
+        return await model(prompt, profile_id=profile_id)
+
+    summarizer._extractor.call_lightweight_llm = _switched_off
+    assert _summarize(summarizer, force=True)["updated"] is not was_on
+    assert bool(hub.get_session_summary("qianwen")["summary"]) is not was_on and len(asked) == (1 if was_on else 2)
+
+
+def test_a_longer_window_does_not_summarize_again() -> None:
+    """Every model has its own number of turns. What was summarized with a short window is inside of a longer one."""
+    hub, summarizer, asked = _long_talk(48)
+    _summarize(summarizer)
+    assert hub.get_session_summary("qianwen")["summarized_count"] == 40
+    assert hub.get_overflow_for_summary("qianwen", keep_turns=12)[0] == []
+    assert _summarize(summarizer, keep_turns=12, force=True)["updated"] is False and len(asked) == 2
 
 
 def test_the_time_from_before_the_update_is_taken_over(tmp_path: Path) -> None:

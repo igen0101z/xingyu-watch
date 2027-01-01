@@ -141,8 +141,7 @@ def test_local_cpu_detection_first_time_setup_and_voice_picker(make_server, open
     expect(page_off.get_by_text("Gateway 主機上找不到語音服務")).to_be_visible()
     expect(page_off.get_by_text("730 MB")).to_be_visible()
     expect(page_off.get_by_text("FunASR Model License")).to_be_visible()
-    expect(page_off.get_by_text("cd voice-cpu && ./install.sh")).to_be_visible()
-    expect(page_off.get_by_text("docker compose --profile voice-cpu up -d")).to_be_visible()
+    expect(page_off.locator(".cpu-box code").first).to_be_visible()
 
     # 2) When voice-cpu IS running, auto-detects, fills primary or backup as openai_audio, and VoicePick lists /v1/voices!
     cpu_srv, cpu_port = _start_fake_voice_cpu()
@@ -215,6 +214,22 @@ def test_the_parts_of_the_cpu_voice_are_named_in_the_language_of_the_console(mak
     expect(page.locator(".cpu-item b")).to_have_text(["Speech recognition", "Chinese synthesis", "Japanese and English synthesis"])
     expect(page.locator(".cpu-item .sub").nth(2)).to_have_text("Kokoro v1.0 · 191.7 MB · Apache-2.0")
     assert not re.search("[\u3040-\u30ff\u4e00-\u9fff]", page.locator(".cpu-box").inner_text())
+
+
+@pytest.mark.parametrize(("installer", "commands", "says"), [
+    ("windows", [r"powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1"], "完成後重新啟動 Gateway"),
+    ("linux", ["cd voice-cpu && ./install.sh"], "執行此指令，完成後點選「重新偵測」"),
+    ("docker", ["docker compose --profile voice-cpu up -d"], "下載完成後點選「重新偵測」"),
+    ("", ["cd voice-cpu && ./install.sh", r"powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1", "docker compose --profile voice-cpu up -d"], "執行其中一個指令"),
+])
+def test_only_the_command_for_this_computer_is_shown(make_server, open_page, installer: str, commands: list[str], says: str) -> None:
+    """C-83. It showed the ones for Linux and for Docker on every computer, and neither works on Windows without Docker."""
+    page = open_page(make_server(SHARED_VOICE_PROVIDER="none"), "home")
+    page.route("**/api/voice-service/local-cpu", lambda route: route.fulfill(json={"found": False, "installer": installer, "installed": {}, "components": {}}))
+    page.goto(page.url.replace("#home", "#settings/voice"))
+    page.get_by_role("button", name=re.compile("Gateway 主機")).click()
+    expect(page.locator(".cpu-box code")).to_have_text(commands)
+    expect(page.locator(".cpu-box")).to_contain_text(says)
 
 
 def test_backup_on_another_mac_shows_which_models_it_uses(server, open_page) -> None:

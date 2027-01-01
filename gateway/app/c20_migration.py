@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .storage import atomic_write_json
+from .storage import atomic_write_json, is_there
 from .voice_providers.base import is_openai_official_voice_url
 
 if TYPE_CHECKING:
@@ -38,7 +38,7 @@ def _has_secret(value: Any) -> bool:
 
 def _read_unmigrated_dict(path: Path) -> dict[str, Any] | None:
     """Return parsed JSON dict only when `path` exists, is valid JSON, and has schema_version < 2."""
-    if not path.exists():
+    if not is_there(path):
         return None
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -58,7 +58,7 @@ def _read_unmigrated_dict(path: Path) -> dict[str, Any] | None:
 
 def _backup_before_write(path: Path) -> Path:
     backup = path.with_name(f"{path.name}.pre-c20.bak")
-    if not backup.exists():
+    if not is_there(backup):
         shutil.copy2(path, backup)
     return backup
 

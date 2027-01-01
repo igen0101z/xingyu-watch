@@ -5,6 +5,7 @@ import json
 import logging
 import time
 from collections.abc import Coroutine
+from dataclasses import replace
 from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -12,7 +13,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from .affection_store import PET_VOICE_COOLDOWN_SEC, pet_prompt_for_level, shake_prompt_for_level
 from .auth import AuthResult
 from .config import RuntimeConfigUpdate
-from .context import NO_CHARACTER, AppContext, send_in_time
+from .context import NO_CHARACTER, AppContext, Exchange, send_in_time
 from .engines.gemini_live_engine import GeminiLiveSession
 from .host import in_container
 from .lang import tr
@@ -31,6 +32,7 @@ from .voice_service import (
 
 logger = logging.getLogger("watchbot.gateway")
 
+NO_TICKET = 4403  # close code: signed in, but without a ticket. With 4401 a page from before C-49 would connect again at once, for ever
 MAX_RECORDING_SEC = 300  # after that she answers what was said so far. It takes 2 MB a minute.
 
 
@@ -56,7 +58,7 @@ class VoiceWebSocketSession:
         self.live_audio_peak_rms = 0.0
         self.active_task: asyncio.Task | None = None
         self.turn_profile_id = ""  # whom the running turn belongs to
-        self.question: tuple[str, str, str] | None = None  # (text, character, engine) that is not in the conversation yet
+        self.exchange: Exchange | None = None  # of the running turn
         self.live_session: GeminiLiveSession | None = None
         self.connecting = asyncio.Lock()
         self.watch_id: str | None = None
@@ -67,21 +69,17 @@ class VoiceWebSocketSession:
 
         A turn clears its own audio when it is stopped. Waiting for that keeps a late `clear_audio`
         from cutting off the reply that comes next. The status that follows is up to the caller.
-        What the user said stays in the conversation, also when the turn had not come that far.
+        What the user said stays in the conversation, also when the turn had not come that far, and so does an answer
+        that was shown and only not spoken to the end.
         """
         task, self.active_task = self.active_task, None
         if task is None or task.done():
             return False
         task.cancel()
         await asyncio.wait({task}, timeout=1.0)
-        await self._keep_question()
+        if self.exchange is not None:
+            await self.exchange.keep()
         return True
-
-    async def _keep_question(self) -> None:
-        question, self.question = self.question, None
-        if question:
-            text, pid, engine = question
-            await self.ctx.hub.add_message("user", text, engine=engine, source=self.source, profile_id=pid)
 
     def turn_running(self) -> bool:
         return self.active_task is not None and not self.active_task.done()
@@ -104,6 +102,10 @@ class VoiceWebSocketSession:
             return
         self.ctx.playback_until.pop(self.ws, None)
         await send_in_time(self.ws, {"type": "clear_audio"}, self.ctx.hub)
+
+    async def _not_heard(self, why: str) -> None:
+        """There is nothing to answer. Only who spoke is told: it is no news to the others."""
+        await send_in_time(self.ws, {"type": "error", "message": why}, self.ctx.hub)
 
     async def _rest(self, *, clear_audio: bool = False) -> None:
         """Nothing goes on here any more. While somebody else is answered or heard, the others do not hear of it."""
@@ -136,7 +138,7 @@ class VoiceWebSocketSession:
             elif ctx.is_playing(self.ws):  # what she says to a shake ends only what is said at the same place
                 await self._silence_here()
             self.turn_profile_id = pid
-            self.question = (question, self.turn_profile_id, ctx.active_engine().name) if question else None
+            self.exchange = Exchange(ctx, ctx.profile_mgr.active_profile, ctx.active_engine().name if question else "", self.source, question)
             self.active_task = asyncio.create_task(turn)
 
     async def end_turn(self, *, for_good: bool = False) -> bool:
@@ -280,6 +282,8 @@ class VoiceWebSocketSession:
         callbacks = self.callbacks
         cur_prof = ctx.profile_mgr.active_profile
         engine = ctx.active_engine()
+        exchange = self.exchange
+        exchange.engine = engine.name
         stage = "asr"
         try:
             user_text = ""
@@ -299,13 +303,14 @@ class VoiceWebSocketSession:
             stage = "llm"
             if used_asr_first:
                 if not user_text:
+                    await self._not_heard(tr("無法辨識語音內容，請再說一次"))
                     await callbacks.on_status("idle")
                     return
-                self.question = (user_text, cur_prof.id, engine.name)
+                exchange.heard(user_text)
                 await callbacks.on_user_transcript(user_text, True)
                 if engine.name == "muse_bridge":
                     # Pure Muse Bridge: do not inject WatchBot persona/memory/telemetry prompts
-                    reply_text, emotion = await engine.handle_text_turn(user_text, [], callbacks)
+                    exchange.answered(*await engine.handle_text_turn(user_text, [], exchange.noting(callbacks)))
                 else:
                     eff_prompt, tel_badge = await ctx.build_prompt_with_telemetry(cur_prof, user_text=user_text)
                     if tel_badge:
@@ -320,7 +325,7 @@ class VoiceWebSocketSession:
                         exclude_latest=False,
                         gap_threshold_hours=ctx.config_mgr.settings.conversation_gap_notice_hours,
                     )
-                    reply_text, emotion = await engine.handle_text_turn(llm_text, history, callbacks)
+                    exchange.answered(*await engine.handle_text_turn(llm_text, history, exchange.noting(callbacks)))
             else:
                 eff_prompt, tel_badge = await ctx.build_prompt_with_telemetry(cur_prof)
                 if tel_badge:
@@ -334,37 +339,31 @@ class VoiceWebSocketSession:
                     user_text, reply_text, emotion = await engine.handle_audio_turn(
                         pcm_bytes,
                         history,
-                        callbacks,
+                        exchange.noting(callbacks),
                         prev_timestamp=prev_ts,
                         skip_asr=tried_asr_for_hybrid,
                     )
                 elif engine.name in ("omlx", "openai_compat", "anthropic"):
                     prev_ts = ctx.hub.last_message_timestamp(cur_prof.id)
                     user_text, reply_text, emotion = await engine.handle_audio_turn(
-                        pcm_bytes, history, callbacks, prev_timestamp=prev_ts
+                        pcm_bytes, history, exchange.noting(callbacks), prev_timestamp=prev_ts
                     )
                 else:
-                    user_text, reply_text, emotion = await engine.handle_audio_turn(pcm_bytes, history, callbacks)
+                    user_text, reply_text, emotion = await engine.handle_audio_turn(pcm_bytes, history, exchange.noting(callbacks))
+                exchange.heard(user_text)
+                exchange.answered(reply_text, emotion)
 
-            self.question = None
-            if user_text:
-                await ctx.hub.add_message("user", user_text, engine=engine.name, source=self.source, profile_id=cur_prof.id)
-            if reply_text:
-                await ctx.hub.add_message("assistant", reply_text, emotion=emotion, engine=engine.name, source=self.source, profile_id=cur_prof.id)
-                if engine.name != "muse_bridge":
-                    ctx.memory_extractor.schedule(cur_prof.id)
-                    ctx.context_summarizer.maybe_schedule(cur_prof.id, keep_turns=ctx.context_turns_for(cur_prof))
-                await ctx.count_talk(cur_prof, user_text)
+            await exchange.keep()
         except asyncio.CancelledError:
             await callbacks.on_clear_audio()  # whoever stopped this turn sends the next status
         except VoiceServiceNotConfiguredError as exc:
             logger.info("Audio turn skipped (%s): %s", engine.name, exc)
-            await self._keep_question()
+            await exchange.keep()
             await callbacks.on_error(str(exc))
             await callbacks.on_status("idle")
         except Exception as exc:
             logger.error("Audio turn failed (%s, stage=%s): %s", engine.name, stage, what_failed(exc))
-            await self._keep_question()
+            await exchange.keep()
             err_kind = "voice" if stage == "asr" else "llm"
             await callbacks.on_error(format_service_error(exc, kind=err_kind))
             await callbacks.on_status("idle")
@@ -374,13 +373,14 @@ class VoiceWebSocketSession:
         callbacks = self.callbacks
         cur_prof = ctx.profile_mgr.active_profile
         mode = cur_prof.engine
+        exchange = self.exchange
         try:
             if mode == "gemini_live":
                 if ephemeral:
                     # C-6 #5: Skip ephemeral shake/pet prompts on Gemini Live until E-11 #3 is fixed
                     return
                 sess = await self._ensure_live_session()
-                self.question = None  # the session keeps it, and adds it together with the answer
+                exchange.waits = False  # the session keeps it, and adds it together with the answer
                 await sess.send_text(user_text)
                 return
             engine = ctx.active_engine()
@@ -388,11 +388,9 @@ class VoiceWebSocketSession:
                 if ephemeral:
                     # Do not send WatchBot-internal pet/shake meta-prompts into the user's Meta Muse chat
                     return
-                self.question = None
-                await ctx.hub.add_message("user", user_text, engine=engine.name, source=self.source, profile_id=cur_prof.id)
-                reply_text, emotion = await engine.handle_text_turn(user_text, [], callbacks)
-                if reply_text:
-                    await ctx.hub.add_message("assistant", reply_text, emotion=emotion, engine=engine.name, source=self.source, profile_id=cur_prof.id)
+                await exchange.keep()
+                exchange.answered(*await engine.handle_text_turn(user_text, [], exchange.noting(callbacks)))
+                await exchange.keep()
                 return
             eff_prompt, tel_badge = await ctx.build_prompt_with_telemetry(cur_prof, user_text=user_text, ephemeral=ephemeral)
             if tel_badge and not ephemeral:
@@ -409,10 +407,9 @@ class VoiceWebSocketSession:
                     exclude_latest=False,
                     gap_threshold_hours=ctx.config_mgr.settings.conversation_gap_notice_hours,
                 )
-                await engine.handle_text_turn(llm_text, history, callbacks)
+                await engine.handle_text_turn(llm_text, history, replace(callbacks, asked=False))
                 return
-            self.question = None
-            await ctx.hub.add_message("user", user_text, engine=engine.name, source=self.source, profile_id=cur_prof.id)
+            await exchange.keep()
             history = ctx.hub.get_openai_messages(eff_prompt, max_turns=ctx_turns, profile_id=cur_prof.id)
             llm_text = ctx.hub.annotate_turn_input(
                 user_text,
@@ -420,22 +417,18 @@ class VoiceWebSocketSession:
                 exclude_latest=True,
                 gap_threshold_hours=ctx.config_mgr.settings.conversation_gap_notice_hours,
             )
-            reply_text, emotion = await engine.handle_text_turn(llm_text, history[:-1], callbacks)
-            if reply_text:
-                await ctx.hub.add_message("assistant", reply_text, emotion=emotion, engine=engine.name, source=self.source, profile_id=cur_prof.id)
-                ctx.memory_extractor.schedule(cur_prof.id)
-                ctx.context_summarizer.maybe_schedule(cur_prof.id, keep_turns=ctx_turns)
-                await ctx.count_talk(cur_prof, user_text)
+            exchange.answered(*await engine.handle_text_turn(llm_text, history[:-1], exchange.noting(callbacks)))
+            await exchange.keep()
         except asyncio.CancelledError:  # whoever stopped this turn sends the next status
             await (self._silence_here() if ephemeral else callbacks.on_clear_audio())
         except VoiceServiceNotConfiguredError as exc:
             logger.info("Audio turn skipped (%s): %s", engine.name, exc)
-            await self._keep_question()
+            await exchange.keep()
             await callbacks.on_error(str(exc))
             await callbacks.on_status("idle")
         except Exception as exc:
             logger.error("Text turn failed (%s): %s", mode, what_failed(exc))
-            await self._keep_question()
+            await exchange.keep()
             await callbacks.on_error(format_service_error(exc, kind="llm"))
             await callbacks.on_status("idle")
 
@@ -458,6 +451,9 @@ class VoiceWebSocketSession:
         else:
             self.audio_buffer.extend(chunk)
         if max(len(self.audio_buffer), self.live_audio_bytes) >= MAX_RECORDING_SEC * 32000:
+            if not self.is_watch:  # a page would go on recording. The watch ends by itself before that, and does not know this message
+                full = tr("錄音已達 {minutes} 分鐘上限，已自動送出", minutes=MAX_RECORDING_SEC // 60)
+                await send_in_time(self.ws, {"type": "recording_full", "message": full}, self.ctx.hub)
             await self._handle_control_message({"type": "audio_end"})
 
     async def _handle_control_message(self, data: dict[str, Any]) -> None:
@@ -561,13 +557,15 @@ class VoiceWebSocketSession:
                 self.audio_buffer.clear()
                 if len(pcm_copy) < 12800 or self.live_audio_peak_rms < 0.0005:
                     logger.info("Ignoring short/silent audio clip (%d bytes, rms=%.4f)", len(pcm_copy), self.live_audio_peak_rms)
+                    await self._not_heard(tr("錄音太短，請再說一次") if len(pcm_copy) < 12800 else tr("沒有收到聲音，請檢查麥克風"))
                     await self._rest()
                 else:
                     await self._begin_turn(self._run_batch_audio(pcm_copy))
 
         elif mtype == "interrupt":
             was_speaking = self._drop_recording()
-            await self._stop_active_turn()
+            async with ctx.turn_lock:  # or what she said is written behind the next question, or after everything was cleared
+                await self._stop_active_turn()
             if was_speaking and self.live_session is not None:
                 await self._start_live_anew()
             else:
@@ -641,8 +639,8 @@ class VoiceWebSocketSession:
                     await callbacks.on_clear_audio()
                     await callbacks.on_status("idle")
                     await callbacks.on_subtitle(tr("已清空對話"), False, True)
-                    if callbacks.on_watch_fallback_subtitle:  # a watch gets its words together with the voice, and nothing is spoken here
-                        await callbacks.on_watch_fallback_subtitle(tr("已清空對話"))
+                    if self.is_watch:  # it gets the words of a character with her voice. `system`: these are not hers
+                        await send_in_time(self.ws, {"type": "subtitle", "text": tr("已清空對話"), "append": False, "final": True, "system": True}, ctx.hub)
                     if ctx.active_engine_mode() == "gemini_live":
                         asyncio.create_task(self._prewarm_live_session())
                 else:
@@ -716,6 +714,7 @@ class VoiceWebSocketSession:
             watch_id=self.watch_id,
             device_id=self.watch_device_id,
             auth_kind="watch" if auth.kind == "watch" else "shared",
+            by_cookie=auth.by_cookie,
         )
         await ctx.handle_watch_identity(watch_id=self.watch_id, device_id=self.watch_device_id)
         if auth.watch:
@@ -729,7 +728,9 @@ class VoiceWebSocketSession:
         auth = ctx.authorize(self.ws, is_watch_ws=self.is_watch)
         if not auth.allowed or (self.is_watch and not auth.watch and ctx.watch_mgr.was_removed(self._device_id(auth))):
             await self.ws.accept()
-            await self.ws.close(code=4401, reason="Unauthorized")
+            if no_ticket := auth.by_cookie and not auth.allowed:  # a page from before C-49 knows only this way to say it at the top
+                await self.ws.send_json({"type": "storage_warning", "warnings": [{"message": tr("網頁已更新，請重新整理")}]})
+            await self.ws.close(code=NO_TICKET if no_ticket else 4401, reason="Unauthorized")
             return
 
         await self.ws.accept()
@@ -772,7 +773,6 @@ class VoiceWebSocketSession:
         except WebSocketDisconnect:
             pass
         finally:
-            ctx.sessions.discard(self)
             if self.is_watch:
                 ctx.hub.unregister_watch(self.ws)
                 if self.watch_id:
@@ -780,7 +780,11 @@ class VoiceWebSocketSession:
             else:
                 ctx.hub.unregister_monitor(self.ws)
             ctx.voice_service.on_client_disconnected()
-            was_busy = await self._stop_active_turn() or self._drop_recording()
+            try:
+                async with ctx.turn_lock:  # as for `interrupt`. Whoever holds it already still finds this turn, and ends it
+                    was_busy = await self._stop_active_turn() or self._drop_recording()
+            finally:
+                ctx.sessions.discard(self)
             ctx.playback_until.pop(self.ws, None)
             await self._close_live_session()
             if self.is_watch:

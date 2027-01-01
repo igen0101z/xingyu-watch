@@ -23,7 +23,12 @@ explicitly selected by the user.
      It permits commercial use. Whoever uses or shares the model weights must
      credit the source and authors and retain the SenseVoiceSmall name.
 
-3. sherpa-onnx (Runtime for SenseVoice)
+   Silero VAD (tells whether anybody speaks; downloaded with SenseVoice)
+   - Upstream: https://github.com/snakers4/silero-vad
+   - ONNX file: https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+   - License: MIT License, Copyright (c) 2020-present Silero Team
+
+3. sherpa-onnx (Runtime for SenseVoice and Silero VAD)
    - Upstream: https://github.com/k2-fsa/sherpa-onnx
    - License: Apache License 2.0
 

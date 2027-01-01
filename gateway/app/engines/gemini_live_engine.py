@@ -21,6 +21,7 @@ from ..model_profiles import (
 )
 from ..profiles import CharacterProfile, ProfileManager, build_effective_system_prompt
 from ..protocol import WATCH_OUTPUT_SAMPLE_RATE
+from ..storage import key_in_use, sanitize_error_message
 from .base import EngineCallbacks, VoiceEngine, infer_emotion_from_text
 
 logger = logging.getLogger("watchbot.gemini_live")
@@ -501,6 +502,7 @@ class GeminiLiveEngine(VoiceEngine):
             return {"ok": False, "live_model": "", "error": missing_model_message(profile_name)}
         if not eff_key:
             return {"ok": False, "error": tr("尚未設定 Gemini API Key")}
+        key_in_use.set(eff_key)
         try:
             genai, types = _import_genai()
             client = genai.Client(
@@ -529,7 +531,7 @@ class GeminiLiveEngine(VoiceEngine):
             return {
                 "ok": False,
                 "live_model": eff_model,
-                "error": msg_str,
+                "error": sanitize_error_message(exc, strip_urls=True),
             }
 
     async def handle_audio_turn(

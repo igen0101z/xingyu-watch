@@ -8,6 +8,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import pytest
+from console_page import ConsolePage
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
@@ -26,17 +27,17 @@ def app(isolate_gateway_data_dir: Path, monkeypatch: pytest.MonkeyPatch):
     return create_app()
 
 
-def visitor(app, address: str = "192.0.2.7") -> TestClient:
-    return TestClient(app, client=(address, 40000), base_url="http://192.0.2.1:18765")
+def visitor(app, address: str = "192.0.2.7") -> ConsolePage:
+    return ConsolePage(app, client=(address, 40000), base_url="http://192.0.2.1:18765")
 
 
-def owner(app, address: str = "192.0.2.7") -> TestClient:
+def owner(app, address: str = "192.0.2.7") -> ConsolePage:
     c = visitor(app, address)
     assert c.post("/api/auth/login", json={"token": KEY}).status_code == 200
     return c
 
 
-def let_in(c: TestClient) -> bool:
+def let_in(c: ConsolePage) -> bool:
     return c.get("/api/config").status_code == 200
 
 
@@ -52,7 +53,7 @@ def test_a_password_opens_the_console_and_so_does_the_key(app, isolate_gateway_d
         assert let_in(c) is (code == 200)
     assert visitor(app).get("/api/auth/status").json()["password_set"] is True
 
-    again = TestClient(create_app(), client=("192.0.2.9", 1), base_url="http://192.0.2.1:18765")  # after a restart
+    again = ConsolePage(create_app(), client=("192.0.2.9", 1), base_url="http://192.0.2.1:18765")  # after a restart
     assert again.post("/api/auth/login", json={"token": GOOD}).status_code == 200
 
 
@@ -107,6 +108,53 @@ def test_open_pages_are_hung_up_when_the_password_changes(app) -> None:
         assert gone.value.code == 4401
 
 
+@pytest.mark.parametrize("change", ["password", "key"])
+def test_a_page_connected_as_a_watch_is_hung_up_as_well(app, change: str) -> None:
+    """It went on with what it was: it could still change the settings. Real watches bring a key, not the cookie."""
+    with owner(app) as first:
+        other = owner(app)
+        with first.websocket_connect("/ws/watch") as page:
+            assert page.receive_json()["type"] == "welcome"
+            first.post(f"/api/auth/{'password' if change == 'password' else 'generate-token'}", json={"password": GOOD})
+            time.sleep(0.8)
+            page.send_json({"type": "ping"})
+            with pytest.raises(WebSocketDisconnect) as gone:
+                while page.receive_json()["type"] != "pong":
+                    pass
+            assert gone.value.code == 4408
+        with first.websocket_connect("/ws/watch") as page:
+            assert page.receive_json()["type"] == "welcome"
+        with other.websocket_connect("/ws/watch") as page, pytest.raises(WebSocketDisconnect) as gone:
+            page.receive_json()
+        assert gone.value.code == 4401
+
+
+@pytest.mark.parametrize("how", ["paired", "the key", "the key next to a cookie"])
+def test_watches_stay_connected(app, how: str) -> None:
+    """A new key gets to the watch over this connection."""
+    with owner(app) as first:
+        bring = KEY
+        if how == "paired":
+            mgr = app.state.watch_mgr
+            mgr.start_pairing()
+            asked = mgr.request_code("dev-1", "W", "M")
+            mgr.approve_code(asked["code"])
+            bring = mgr.poll(asked["poll_token"])["access_token"]
+        watch = first if how == "the key next to a cookie" else TestClient(app, client=("192.0.2.8", 1), base_url="http://192.0.2.1:18765")
+        with TestClient.websocket_connect(watch, "/ws/watch", headers={"Authorization": f"Bearer {bring}"}) as line:
+            assert line.receive_json()["type"] == "welcome"
+            first.post("/api/auth/password", json={"password": GOOD})
+            key = first.post("/api/auth/generate-token", json={}).json()["token"]
+            time.sleep(0.8)
+            line.send_json({"type": "ping"})
+            while (said := line.receive_json())["type"] != "pong":
+                pass
+            first.post("/api/remote/push-watch", json={})
+            while (said := line.receive_json())["type"] != "sync_remote_config":
+                pass
+            assert said.get("access_token") == (None if how == "paired" else key)
+
+
 def test_watches_do_not_notice(app) -> None:
     c = owner(app)
     c.post("/api/auth/password", json={"password": GOOD})
@@ -126,7 +174,7 @@ def test_only_somebody_inside_may_set_it(app) -> None:
 def test_a_first_password_brings_a_key_along(isolate_gateway_data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("WATCHBOT_ACCESS_TOKEN", raising=False)
     app = create_app()
-    here = TestClient(app, client=("127.0.0.1", 1), base_url="http://127.0.0.1:18765")  # on the computer itself no key is needed
+    here = ConsolePage(app, client=("127.0.0.1", 1), base_url="http://127.0.0.1:18765")  # on the computer itself no key is needed
     r = here.post("/api/auth/password", json={"password": GOOD}).json()
     assert len(r["new_key"]) >= 32 and let_in(here)
     assert visitor(app).post("/api/auth/login", json={"token": GOOD}).status_code == 200

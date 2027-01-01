@@ -52,7 +52,7 @@ jobs:
 
       - name: Verify Web Console JS syntax
         run: |
-          find gateway/static/console gateway/static/portrait.js gateway/static/rig.js -name '*.js' | while read -r f; do
+          find demo gateway/static/console gateway/static/portrait.js gateway/static/rig.js -name '*.js' | while read -r f; do
             node --input-type=module --check < "$f" || { echo "$f"; exit 1; }
           done
 
@@ -113,7 +113,7 @@ jobs:
       - name: Run the browser tests of this part
         working-directory: gateway
         env:
-          WATCHBOT_UI_PART: ${{ matrix.part }}/${{ strategy.job-total }}
+          WATCHBOT_TEST_PART: ${{ matrix.part }}/${{ strategy.job-total }}
         run: pytest tests/ui -q -n 2 -o faulthandler_timeout=120
 
   docker-image:

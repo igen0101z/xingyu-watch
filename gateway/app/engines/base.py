@@ -886,6 +886,13 @@ class EngineCallbacks:
     on_watch_fallback_subtitle: Callable[[str], Awaitable[None]] | None = None
     on_tts_error: Callable[[str], Awaitable[None]] | None = None
     on_usage: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+    on_answer: Callable[[str, str], Awaitable[None]] | None = None  # (text, emotion): all of it is there. Speaking it can take much longer
+    # The rules of the service do not allow it. Comes before `on_answer`, if there is one. False: it is not because of the
+    # question, which the service had taken, but of what a tool found
+    on_refused: Callable[[bool], Awaitable[None]] | None = None
+    asked: bool = True  # False: somebody only touched her, and an expression without words is an answer to that
+    # Worth knowing, but the answer comes all the same. Returns whether there was somebody to read it
+    on_notice: Callable[[str], Awaitable[bool]] | None = None
 
 
 class VoiceEngine(ABC):

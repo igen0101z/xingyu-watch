@@ -123,6 +123,17 @@ def test_a_sentence_is_answered_and_spoken(server, ai, chat) -> None:
     expect(bubbles).to_have_text(["你在做什麼", ai.answer])
 
 
+def test_a_message_that_is_there_already_is_not_added_again(server, ai, chat) -> None:
+    """A page that connects while it is being stored gets it with the history, and then once more."""
+    page = chat(drawn=False)
+    say(page, "聽得到嗎")
+    answered(page)
+    page.evaluate("""async () => { const { apply } = await import('/static/console/store.js'), { talk } = await import('/static/console/talk.js');
+      for (const message of [...talk.messages]) apply({ type: 'chat_message', message: { ...message } }); }""")
+    page.wait_for_timeout(200)
+    assert page.locator(".bubble").all_text_contents() == ["聽得到嗎", ai.answer]
+
+
 def test_what_looks_like_html_is_only_text(server, ai, chat) -> None:
     mine, ai.answer = "<b>粗體</b><img src=x onerror='window.ran = 1'>", "你看 <img src=x onerror='window.ran = 1'> 這個。"
     page = chat(drawn=False)
@@ -162,6 +173,23 @@ def test_the_backup_voice_takes_over_and_says_so_once(server, ai, chat) -> None:
     expect(page.locator(".toasts p")).to_have_count(0, timeout=8000)
 
 
+def test_a_model_without_tools_is_mentioned_once_and_not_as_an_error(server, ai, chat) -> None:
+    server.api("/api/config", {"searxng_base_url": "http://127.0.0.1:9"})
+    ai.takes_tools = False
+    page = chat(drawn=False)
+    said = page.locator(".toasts p")
+    say(page, "今天有什麼新聞")
+    expect(said).to_have_text("目前的模型不支援工具，無法搜尋網路或使用外部工具")
+    assert page.locator(".toasts .bad").count() == 0
+    answered(page)
+    page.wait_for_timeout(4000)  # it takes a while to read, and it is said only once
+    expect(said).to_be_visible(timeout=1)
+    expect(said).to_have_count(0, timeout=9000)
+    say(page, "那明天呢")
+    answered(page, 2)
+    assert said.count() == 0
+
+
 @pytest.mark.parametrize("way", ["press twice", "hold", "keyboard", "leave the page"])
 def test_speaking_into_the_microphone(server, ai, chat, way) -> None:
     page = chat()
@@ -195,6 +223,108 @@ def test_speaking_into_the_microphone(server, ai, chat, way) -> None:
         assert (sound.getframerate(), sound.getnchannels(), sound.getsampwidth()) == (16000, 1, 2)
         assert 0.7 < sound.getnframes() / 16000 < 3
         assert max(sound.readframes(sound.getnframes())) > 0  # the beep, not silence
+
+
+@pytest.mark.parametrize("resume", ["", "resume() { return new Promise(() => {}); }", "resume() { return Promise.reject(new Error('not now')); }"])
+def test_a_microphone_that_begins_asleep(server, ai, chat, resume: str) -> None:
+    """Safari can do that the first time, because the click is long over when the microphone has been allowed. Nothing was
+    recorded then. Here it is only imitated. And where waking it says nothing or fails, the button works as before."""
+    asleep = "" if resume else "this.suspend();"
+    page = chat(first=lambda page: page.add_init_script(f"""
+      const Real = window.AudioContext, Mic = class extends Real {{ constructor() {{ super(); {asleep} }} {resume} }};
+      window.AudioContext = function (how) {{ return how ? new Real(how) : new Mic(); }};"""))
+    button = page.get_by_role("button", name=re.compile("^(語音輸入|結束)$"))
+    button.click()
+    expect(button).to_have_attribute("aria-pressed", "true", timeout=3000)
+    page.wait_for_timeout(1000)
+    button.click()
+    expect(page.locator(".bubble")).to_have_text([ai.heard, ai.answer], timeout=15000)
+    with wave.open(io.BytesIO(ai.recordings[0])) as sound:
+        assert 0.7 < sound.getnframes() / 16000 < 3
+        assert max(sound.readframes(sound.getnframes())) > 0
+
+
+@pytest.mark.parametrize("what, why", [("a short one", "錄音太短，請再說一次"), ("let go before it was ready", "錄音太短，請再說一次"), ("no words", "無法辨識語音內容，請再說一次"), ("no answer", "模型沒有回答，請再試一次")])
+def test_the_page_says_why_nothing_happens(server, ai, chat, what: str, why: str) -> None:
+    """Before, the page was as if nobody had done anything (C-87)."""
+    page = chat()
+    button = page.get_by_role("button", name=re.compile("^(語音輸入|結束)$"))
+    heard, answer = ai.heard, ai.answer
+    if what == "no answer":
+        ai.answer = ""
+        say(page, "在嗎")
+    elif what == "let go before it was ready":
+        page.evaluate("""() => { const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+          navigator.mediaDevices.getUserMedia = async (o) => { await new Promise((go) => setTimeout(go, 1500)); return ask(o); }; }""")
+        button.hover()
+        page.mouse.down()
+        page.wait_for_timeout(600)
+        page.mouse.up()
+    else:
+        ai.heard = ""
+        button.click()
+        expect(button).to_have_attribute("aria-pressed", "true")
+        page.wait_for_timeout(1000 if what == "no words" else 100)
+        button.click()
+    expect(page.locator(".toasts p")).to_have_text(why)
+    expect(page.locator(".bubble")).to_have_text(["在嗎"] if what == "no answer" else [])
+    expect(button).to_have_attribute("aria-pressed", "false")
+    ai.heard, ai.answer = heard, answer  # and then it goes on as usual
+    say(page, "再一次")
+    expect(page.locator(".bubble").last).to_have_text(answer)
+
+
+@pytest.mark.parametrize("way", ["press", "hold"])
+def test_the_microphone_closes_when_the_recording_is_long_enough(server, ai, chat, way: str) -> None:
+    page, other = chat(), chat()
+    button = page.get_by_role("button", name=re.compile("^(語音輸入|結束)$"))
+    button.hover()
+    page.mouse.down()
+    if way == "press":
+        page.mouse.up()
+    expect(button).to_have_attribute("aria-pressed", "true")
+    page.wait_for_timeout(1100)  # it beeps once a second
+    ai.ready.clear()
+    page.evaluate("import('/static/console/link.js').then(({ sendSound }) => { for (let i = 0; i < 300; i++) sendSound(new ArrayBuffer(32000)); })")  # a second each
+    expect(page.locator(".toasts p")).to_have_text("錄音已達 5 分鐘上限，已自動送出")
+    expect(button).to_have_attribute("aria-pressed", "false")
+    page.mouse.up()
+    if way == "press":  # to finish, by somebody who has not noticed it. A new recording would end the answer
+        button.click()
+        button.press("Enter")
+        page.wait_for_timeout(500)
+        expect(button).to_have_attribute("aria-pressed", "false")
+    ai.ready.set()
+    expect(page.locator(".bubble")).to_have_text([ai.heard, ai.answer], timeout=15000)
+    assert other.locator(".toasts p").count() == 0
+    expect(page.locator(".toasts p")).to_have_count(0, timeout=8000)
+    button.click()  # the next one is a new one
+    expect(button).to_have_attribute("aria-pressed", "true")
+    page.wait_for_timeout(1100)
+    button.click()
+    expect(page.locator(".bubble")).to_have_text([ai.heard, ai.answer] * 2, timeout=15000)
+    assert [len(sound) > 9_000_000 for sound in ai.recordings] == [True, False]
+
+
+@pytest.mark.parametrize("what", ["the browser asks first", "leave the page"])
+def test_nobody_is_told_that_it_was_too_short_before_it_could_begin(server, ai, chat, what: str) -> None:
+    page = chat()
+    page.evaluate("""(asks) => { const ask = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (o) => { await new Promise((go) => setTimeout(go, 1500)); return ask(o); };
+      navigator.permissions.query = async () => ({ state: asks ? "prompt" : "granted" }); }""", what == "the browser asks first")
+    button = page.get_by_role("button", name=re.compile("^(語音輸入|結束)$"))
+    button.hover()
+    page.mouse.down()
+    page.wait_for_timeout(600)
+    if what == "leave the page":
+        page.evaluate("location.hash = 'memory'")
+        expect(page.get_by_text("尚無記憶。")).to_be_visible()
+    page.mouse.up()  # to press "Allow"
+    page.wait_for_timeout(500)
+    assert page.locator(".toasts p").count() == 0
+    page.wait_for_timeout(1000)  # it would be on by now
+    page.evaluate("location.hash = 'chat'")
+    expect(button).to_have_attribute("aria-pressed", "false")
 
 
 @pytest.mark.parametrize("way", ["another character", "a fresh start"])
@@ -470,6 +600,23 @@ def test_on_a_phone(server, ai, chat) -> None:
     expect(page.locator(".who h2")).to_have_text("哈基米")
 
 
+@pytest.mark.parametrize("what, why", [("no tools", "目前的模型不支援工具，無法搜尋網路或使用外部工具"), ("cut off", "回答已達長度上限，內容不完整")])
+def test_what_is_said_about_an_answer_does_not_hide_it_on_a_phone(server, ai, chat, what: str, why: str) -> None:
+    if what == "no tools":
+        server.api("/api/config", {"searxng_base_url": "http://127.0.0.1:9"})
+        ai.takes_tools = False
+    else:
+        ai.answer, ai.finish = "第一間在車站旁邊。第二間在公園對面。第三間是", "length"
+    page = chat("phone", drawn=False)
+    say(page, "附近有什麼咖啡廳")
+    answered(page)
+    said = page.locator(".toasts p")
+    expect(said).to_have_text(why)
+    page.wait_for_timeout(300)  # it slides in
+    box = said.bounding_box()
+    assert box["y"] >= 0 and box["y"] + box["height"] <= page.locator(".feed").bounding_box()["y"]
+
+
 @pytest.mark.parametrize("height", [580, 400, 310])  # the first: a long phone without the bars of the browser
 def test_the_menu_makes_room_for_the_keyboard(server, ai, chat, height) -> None:
     page = chat("phone")
@@ -499,6 +646,143 @@ def test_a_word_that_is_still_being_composed_can_be_sent(server, ai, chat) -> No
     keyboard.send("Input.imeSetComposition", {"text": "你好", "selectionStart": 2, "selectionEnd": 2})
     page.get_by_role("button", name="送出").tap()
     expect(page.locator(".bubble")).to_have_text(["你好", ai.answer])
+
+
+def test_typed_text_stays_with_its_character(server, ai, chat) -> None:
+    """Somebody can change the character at the watch or in another window meanwhile. The text went to the next one."""
+    page = chat()
+    field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
+
+    def change(who: str, to: str) -> None:
+        server.api(f"/api/profiles/{who}/activate", {})
+        expect(name).to_have_text(to)
+
+    field.click()
+    page.keyboard.type("只給千問")
+    page.wait_for_timeout(2100)
+    change("gemini", "哈基米")
+    expect(field).to_have_value("")
+    expect(field).to_be_focused()  # nobody was typing any more
+    page.keyboard.press("Enter")
+    page.keyboard.type("只給哈基米")
+    change("qianwen", "千問")
+    expect(field).to_have_value("只給千問")
+    page.get_by_role("button", name="舞台模式").click()
+    expect(page.locator(".st")).to_be_visible()
+    expect(field).to_have_value("只給千問")
+    server.api("/api/profiles/gemini/activate", {})  # without a drawing she has no stage
+    expect(field).to_have_value("只給哈基米")
+    server.api("/api/profiles/qianwen/activate", {})
+    expect(field).to_have_value("只給千問")
+    field.press("Enter")
+    expect(field).to_have_value("")
+    page.get_by_role("button", name="一般模式").click()
+    answered(page)
+    assert [m["text"] for m in server.api("/api/history?profile_id=qianwen")["messages"]] == ["只給千問", ai.answer]
+    assert server.api("/api/history?profile_id=gemini")["messages"] == []
+    page.goto(f"{server.url}/#settings/language")  # something is still waiting for 哈基米, and a change of language loads the page again
+    page.get_by_label(re.compile("^介面")).select_option("en")
+    expect(page.get_by_role("dialog")).to_contain_text("有未儲存的變更")
+    page.get_by_role("dialog").get_by_role("button", name="取消").click()
+    page.goto(f"{server.url}/#chat")
+    change("gemini", "哈基米")
+    expect(field).to_have_value("只給哈基米")
+
+
+def test_the_rest_of_a_sentence_does_not_go_to_the_next_character(server, ai, chat) -> None:
+    page = chat(drawn=False)
+    field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
+    field.click()
+    page.keyboard.type("明天早上")
+    server.api("/api/profiles/gemini/activate", {})
+    expect(name).to_have_text("哈基米")
+    page.keyboard.type("remind me")  # real keys: what Playwright does with Chinese words also gets into a field without the focus
+    page.keyboard.press("Enter")
+    expect(field).not_to_be_focused()
+    expect(field).to_have_value("")
+    server.api("/api/profiles/qianwen/activate", {})
+    expect(field).to_have_value("明天早上")
+    assert server.api("/api/history?profile_id=gemini")["messages"] == []
+
+
+def test_what_is_typed_right_after_choosing_a_character_is_for_her(server, ai, open_page) -> None:
+    """The page knows of the change only when the Gateway has answered. Until then it was kept for the one before, and vanished."""
+    answers: list = []
+
+    def slowly(page) -> None:
+        def line(ws) -> None:
+            gateway = ws.connect_to_server()
+            gateway.on_message(lambda m: answers.append(lambda: ws.send(m)) if isinstance(m, str) and '"profile_changed"' in m else ws.send(m))
+        page.route_web_socket(re.compile("/ws/monitor"), line)
+
+    server.api("/api/profiles/gemini", {"model_profile_id": server.api("/api/profiles")["profiles"][0]["model_profile_id"]})
+    page = open_page(server, "chat", first=slowly)
+    field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
+    field.fill("只給千問")
+    page.locator(".pick", has_text="哈基米").click()
+    expect(field).to_have_value("")
+    field.click()
+    page.keyboard.type("早安")
+    keyboard = page.context.new_cdp_session(page)
+    keyboard.send("Input.imeSetComposition", {"text": "ㄋㄧˇ", "selectionStart": 3, "selectionEnd": 3})
+    expect(name).to_have_text("千問")
+    answers.pop()()
+    expect(name).to_have_text("哈基米")
+    keyboard.send("Input.insertText", {"text": "你"})
+    expect(field).to_have_value("早安你")
+    expect(field).to_be_focused()
+    page.keyboard.press("Enter")
+    answered(page)
+    assert [m["text"] for m in server.api("/api/history?profile_id=gemini")["messages"]] == ["早安你", ai.answer]
+    server.api("/api/profiles/qianwen/activate", {})  # from now on it is changed elsewhere
+    page.wait_for_timeout(300)
+    answers.pop()()
+    expect(field).to_have_value("只給千問")
+    page.locator(".pick", has_text="哈基米").click()
+    expect(field).to_have_value("")
+    page.evaluate("import('/static/console/store.js').then((m) => m.apply({ type: 'error', message: '無法儲存' }))")  # she stays the one before
+    expect(field).to_have_value("只給千問")
+
+
+def test_a_word_that_is_being_composed_stays_with_its_character(server, ai, chat) -> None:
+    page = chat()
+    field = page.get_by_role("textbox", name="輸入訊息")
+    field.click()
+    page.keyboard.type("早安")
+    field.evaluate("(el) => { window.ended = []; el.addEventListener('compositionend', (e) => ended.push([e.data, el.value])); }")
+    keyboard = page.context.new_cdp_session(page)
+    keyboard.send("Input.imeSetComposition", {"text": "ㄋㄧˇ", "selectionStart": 3, "selectionEnd": 3})
+    server.api("/api/profiles/gemini/activate", {})
+    expect(page.locator("main h2")).to_have_text("哈基米")
+    page.wait_for_timeout(200)
+    expect(field).to_have_value("")
+    assert page.evaluate("ended") == [["ㄋㄧˇ", "早安ㄋㄧˇ"]]  # or the keyboard would go on with it here
+    expect(field).not_to_be_focused()
+    field.click()
+    keyboard.send("Input.imeSetComposition", {"text": "ㄏ", "selectionStart": 1, "selectionEnd": 1})
+    keyboard.send("Input.insertText", {"text": "好"})
+    expect(field).to_have_value("好")
+    server.api("/api/profiles/qianwen/activate", {})
+    expect(field).to_have_value("早安ㄋㄧˇ")
+
+
+@pytest.mark.parametrize("where", ["chat", "settings"])
+def test_the_text_for_a_deleted_character_is_gone(server, ai, chat, where: str) -> None:
+    server.api("/api/profiles", {"id": "moon", "name": "小月"})
+    server.api("/api/profiles/moon/activate", {})
+    page = chat(drawn=False)
+    field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
+    expect(name).to_have_text("小月")
+    field.fill("只給小月")
+    page.evaluate(f"location.hash = '{where}'")
+    server.api("/api/profiles/moon", method="DELETE")
+    server.api("/api/profiles", {"id": "moon", "name": "小星"})
+    page.wait_for_timeout(300)
+    assert page.evaluate("import('/static/console/draft.js').then((m) => m.anyDraft())") is False  # nothing to ask about before the page is loaded again
+    page.evaluate("location.hash = 'chat'")
+    server.api("/api/profiles/moon/activate", {})
+    expect(name).to_have_text("小星")
+    expect(field).to_have_value("")
 
 
 def test_new_memories_are_announced_on_every_page(server, open_page) -> None:
@@ -696,6 +980,21 @@ def test_the_next_sentence_ends_the_voice_of_the_last_answer(server, ai, chat) -
     ai.ready.set()
     page.wait_for_function("voice.here")
     answered(page, 2)
+
+
+def test_an_answer_that_can_be_read_stays_when_the_next_sentence_comes(server, ai, chat) -> None:
+    ai.can_speak.clear()
+    page = chat()
+    bubbles = page.locator(".bubble")
+    say(page, "第一題")
+    expect(bubbles).to_have_text(["第一題", ai.answer])
+    say(page, "第二題")
+    expect(bubbles).to_have_text(["第一題", ai.answer, "第二題", ai.answer])
+    ai.can_speak.set()
+    answered(page, 2)
+    expect(bubbles).to_have_text(["第一題", ai.answer, "第二題", ai.answer])
+    page.reload()
+    expect(bubbles).to_have_text(["第一題", ai.answer, "第二題", ai.answer])
 
 
 def test_enter_while_recording_sends_the_text_and_closes_the_microphone(server, ai, chat) -> None:

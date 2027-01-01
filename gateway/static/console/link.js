@@ -1,12 +1,14 @@
 // The live connection to the gateway, and signing in.
 import { watch } from "../vendor/vue.js";
 import { api, question } from "./api.js";
+import { OURS } from "./ours.js";
 import { playSpeech, silence } from "./sound.js";
 import { apply, store } from "./store.js";
 
-let socket = null, again = null;
+let socket = null, again = null, tries = 0;
 
-export async function start() {
+// `wait`: after a refusal. When all is well according to this answer, it must not go round and round without a pause
+export async function start(wait = 0) {
   try {
     const st = await api("/api/auth/status");
     if (st.auth_required && !st.authenticated) {
@@ -16,10 +18,12 @@ export async function start() {
       return;
     }
   } catch (_) { /* the gateway may be restarting: connect() keeps trying */ }
-  connect();
+  clearTimeout(again);
+  again = setTimeout(connect, wait);
 }
 
 function hangUp() {
+  tries++;
   clearTimeout(again);
   if (socket) { socket.onclose = socket.onmessage = null; socket.close(); }
 }
@@ -32,9 +36,27 @@ watch(() => store.link, (link) => {
   question.now?.answer(false);
 });
 
-function connect() {
+function lost() {
+  if (store.link === "login") return;
+  store.link = "lost";
+  clearTimeout(again);
+  again = setTimeout(connect, 2000);
+}
+
+async function connect() {
   hangUp();
-  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/monitor`);
+  const mine = tries; // before there is an answer, another one can begin, or the page has to sign in again
+  again = setTimeout(lost, 10000); // a request can hang for minutes after the network has changed
+  let answer, ticket; // good for one connection
+  try {
+    answer = await fetch("/api/auth/ticket", { method: "POST", headers: OURS }); // `api` would show the door for a refusal that comes too late
+    ({ ticket } = await answer.json());
+  } catch (_) { /* no answer */ }
+  if (mine !== tries) return;
+  if (answer?.status === 401) { start(2000); return; } // it knows what to ask for
+  if (!ticket) { lost(); return; }
+  clearTimeout(again);
+  socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/monitor?ticket=${ticket}`);
   socket.binaryType = "arraybuffer";
   socket.onmessage = (ev) => {
     if (typeof ev.data !== "string") { playSpeech(ev.data); return; }
@@ -44,11 +66,9 @@ function connect() {
     apply(msg);
   };
   socket.onclose = (ev) => {
-    if (ev.code === 4401) { start(); return; }
+    if (ev.code === 4401) { start(2000); return; }
     if (ev.code === 4408) { again = setTimeout(connect, 200); return; } // the key or the password was changed, perhaps here
-    if (store.link === "login") return;
-    store.link = "lost";
-    again = setTimeout(connect, 2000);
+    lost();
   };
 }
 

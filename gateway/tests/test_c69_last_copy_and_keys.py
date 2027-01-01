@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 
+import httpx
 import pytest
 from test_c53_kept_safely import talked, world  # noqa: F401
 from test_c60_kept_and_private import unreadable
@@ -218,6 +219,85 @@ def test_the_shared_mac_gets_no_key_of_one_model(world, macs: list, how: str) ->
     voice = ctx.voice_service.resolve_service_config(model_profile=ctx.model_mgr.get("mine"))
     assert key_that_goes_to(OTHER, macs) == {"of the other"} == {voice.asr_api_key}
     assert refused.status_code == 400 and "網址" in refused.json()["detail"]
+
+
+GOOGLE = "generativelanguage.googleapis.com"
+
+
+@pytest.fixture
+def google(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str, str]]:
+    """Every request that leaves: the host, what it is for and the key it carries."""
+    asked: list[tuple[str, str, str]] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        embeds = request.url.path.endswith("batchEmbedContents")
+        asked.append((request.url.host, "search" if embeds else "list", request.headers.get("x-goog-api-key", "")))
+        return httpx.Response(200, json={"embeddings": [{"values": [0.6, 0.8]}]} if embeds else {"models": [{"name": "models/embedder"}]})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(answer), **{k: v for k, v in kw.items() if k != "transport"}))
+    return asked
+
+
+def gemini(mp_id: str, key: str, **more: str) -> dict:
+    return {"id": mp_id, "name": mp_id, "llm_provider": "gemini", "llm_model": "m", "llm_api_key": key, **more}
+
+
+@pytest.mark.parametrize("shared, models, used", [
+    ("", [gemini("one", ""), gemini("two", "of-two"), gemini("three", "of-three")], "of-two"),
+    ("shared", [gemini("two", "of-two")], "shared"),
+    ("", [gemini("two", "of-two", llm_base_url=f"https://{GOOGLE}/v1beta")], "of-two"),
+    # a key goes only where it belongs
+    ("", [gemini("away", "elsewhere", llm_base_url="https://gateway.example.com/v1"), gemini("two", "of-two")], "of-two"),
+    ("", [gemini("away", "elsewhere", llm_base_url="https://gateway.example.com/v1")], ""),
+    ("", [gemini("away", "elsewhere", llm_base_url=f"https://{GOOGLE}.example.com")], ""),
+    ("", [{**gemini("gpt", "of-gpt"), "llm_provider": "openai_compat", "llm_base_url": "https://api.example.com/v1"}], ""),
+    ("", [], ""),
+])
+def test_a_gemini_model_that_can_be_chosen_for_searching_can_be_used(world, google: list, shared: str, models: list, used: str) -> None:  # noqa: F811
+    """The list came with the key of any Gemini model, and then the test said that there was none."""
+    client, ctx = world
+    client.post("/api/config", json={"gemini_api_key": shared, "memory_embedding_provider": "gemini", "memory_embedding_model": "embedder"})
+    client.post("/api/model-profiles/gemini", json={"llm_api_key": shared})
+    for m in models:
+        assert client.post("/api/model-profiles", json=m).status_code == 200
+    google.clear()
+    listed = client.post("/api/models/discover", json={"provider": "gemini", "category": "embedding"}).json()
+    tested = client.post("/api/memories/test-embedding").json()
+    blob, _ = asyncio.run(ctx.embedding_client.embed_one("綠茶"))
+    assert (listed["ok"], tested["ok"], bool(blob)) == (bool(used),) * 3
+    assert google == ([(GOOGLE, "list", used), (GOOGLE, "search", used), (GOOGLE, "search", used)] if used else [])
+    if not used:
+        assert tested["error"] == "尚未設定 Gemini API Key"
+
+
+@pytest.mark.parametrize("own, used", [("of-two", "of-two"), ("", "old")])
+def test_an_old_shared_key_does_not_stand_before_that_of_a_gemini_model(world, google: list, own: str, used: str) -> None:  # noqa: F811
+    """When the built-in model has moved to another service, no page shows the shared key any more, so nobody can change it."""
+    client, ctx = world
+    client.post("/api/config", json={"memory_embedding_provider": "gemini", "memory_embedding_model": "embedder"})
+    client.post("/api/model-profiles/gemini", json={"llm_model": "m", "llm_api_key": "old"})
+    client.post("/api/model-profiles", json=gemini("two", own))
+    there, back = {"llm_provider": "openai_compat", "llm_preset": "ollama", "llm_base_url": "http://192.168.1.5:11434/v1"}, {"llm_provider": "gemini", "llm_base_url": ""}
+    for moved, key in (({}, "old"), (there, used), (back, "old")):
+        assert client.post("/api/model-profiles/gemini", json=moved).status_code == 200
+        google.clear()
+        client.post("/api/models/discover", json={"provider": "gemini", "category": "embedding"})
+        client.post("/api/memories/test-embedding")
+        asyncio.run(ctx.embedding_client.embed_one("綠茶"))
+        assert google == [(GOOGLE, "list", key), (GOOGLE, "search", key), (GOOGLE, "search", key)]
+        lent = [m["id"] for m in client.get("/api/model-profiles").json()["model_profiles"] if m["llm_api_key_lent"]]
+        assert lent == (["two"] if key == "of-two" else [])  # the page asks before it clears that one
+
+
+def test_the_key_of_a_gemini_model_that_is_gone_is_not_used_any_more(world, google: list) -> None:  # noqa: F811
+    client, _ = world
+    client.post("/api/config", json={"memory_embedding_provider": "gemini", "memory_embedding_model": "embedder"})
+    client.post("/api/model-profiles", json=gemini("two", "of-two"))
+    assert client.post("/api/memories/test-embedding").json()["ok"]
+    client.delete("/api/model-profiles/two")
+    assert not client.post("/api/memories/test-embedding").json()["ok"]
+    assert len(google) == 1
 
 
 @pytest.mark.parametrize("how", ["new", "changed"])

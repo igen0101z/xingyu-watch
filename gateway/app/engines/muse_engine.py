@@ -36,11 +36,10 @@ from .base import (
     SentenceChunker,
     VoiceEngine,
     infer_emotion_from_text,
-    only_actions,
     strip_rp_artifacts,
 )
 from ..voice_service import VoiceService, format_service_error, voice_turn_scope
-from .reply_pipeline import PCM_CHUNK_BYTES
+from .reply_pipeline import NO_ANSWER, PARTLY_SPOKEN, PCM_CHUNK_BYTES, LeftOut
 
 logger = logging.getLogger("watchbot.muse_engine")
 
@@ -128,6 +127,7 @@ class MuseBridgeEngine(VoiceEngine):
         sentence_queue: asyncio.Queue[tuple[str, str, str | None] | None] = asyncio.Queue()
         audio_started = False
         tts_errors: list[str] = []
+        left_out = LeftOut(speech)
         t_start = time.perf_counter()
         ttft_sec: float | None = None
         first_audio_sec: float | None = None
@@ -151,10 +151,11 @@ class MuseBridgeEngine(VoiceEngine):
                         except Exception as exc:
                             logger.warning("TTS synthesis failed (Muse Bridge): %s", what_failed(exc))
                             tts_errors.append(format_service_error(exc, kind="voice"))
-                            continue
+                            pcm_data = b""
                         if not pcm_data:
-                            if audio_started and callbacks.on_audio_cue is not None and only_actions(tts_sent):
-                                await callbacks.on_audio_cue(cue_sub)  # the watch shows what comes with a cue
+                            shown = left_out.without_sound(tts_sent, cue_sub, tts_errors)
+                            if shown and audio_started and callbacks.on_audio_cue is not None:
+                                await callbacks.on_audio_cue(shown)  # the watch shows what comes with a cue
                             continue
                         if not audio_started:
                             audio_started = True
@@ -162,7 +163,7 @@ class MuseBridgeEngine(VoiceEngine):
                             await callbacks.on_status("speaking")
                             await callbacks.on_audio_start(WATCH_OUTPUT_SAMPLE_RATE)
                         if callbacks.on_audio_cue is not None:
-                            await callbacks.on_audio_cue(cue_sub)
+                            await callbacks.on_audio_cue(left_out.with_the_next(cue_sub))
                         for offset in range(0, len(pcm_data), PCM_CHUNK_BYTES):
                             await callbacks.on_audio_chunk(pcm_data[offset : offset + PCM_CHUNK_BYTES])
                             await asyncio.sleep(0)
@@ -289,12 +290,29 @@ class MuseBridgeEngine(VoiceEngine):
                 watch_final = full_text
 
             final_emotion = emitted_emotion or infer_emotion_from_text(full_text)
+            if full_text and callbacks.on_answer is not None:  # before it is sent: a page that does not read holds that up
+                await callbacks.on_answer(full_text, final_emotion)
+            if callbacks.on_usage is not None and mp is not None:
+                await callbacks.on_usage(
+                    {
+                        "model_profile_id": mp.id,
+                        "provider": "muse_bridge",
+                        "model": self._muse.status_dict().get("muse_name") or "Meta Muse",
+                        "input_tokens": estimate_tokens_for_text(user_text),
+                        "output_tokens": estimate_tokens_for_text(full_text),
+                        "search_calls": 0,
+                        "cost_usd": 0.0,
+                        "estimated": True,
+                    }
+                )
             await callbacks.on_emotion(final_emotion)
             await callbacks.on_subtitle(watch_final, False, True)
 
             await sentence_queue.put(None)
             await worker_task
 
+            if not watch_final:
+                await callbacks.on_error(tr(NO_ANSWER))
             if not audio_started and watch_final and callbacks.on_watch_fallback_subtitle is not None:
                 await callbacks.on_watch_fallback_subtitle(watch_final)
             if tts_errors and not audio_started:
@@ -303,21 +321,8 @@ class MuseBridgeEngine(VoiceEngine):
                     await callbacks.on_tts_error(err_msg)
                 else:
                     await callbacks.on_error(err_msg)
-
-            if callbacks.on_usage is not None and mp is not None:
-                muse_label = self._muse.status_dict().get("muse_name") or "Meta Muse"
-                await callbacks.on_usage(
-                    {
-                        "model_profile_id": mp.id,
-                        "provider": "muse_bridge",
-                        "model": muse_label,
-                        "input_tokens": estimate_tokens_for_text(user_text),
-                        "output_tokens": estimate_tokens_for_text(full_text),
-                        "search_calls": 0,
-                        "cost_usd": 0.0,
-                        "estimated": True,
-                    }
-                )
+            elif left_out.any:
+                await (callbacks.on_tts_error or callbacks.on_error)(tr(PARTLY_SPOKEN, reason=tts_errors[0]))
 
             logger.info(
                 "Muse Bridge [%s] done | session=%s wearable=%s spoken=%d ttft=%.2fs first_audio=%s total=%.2fs",

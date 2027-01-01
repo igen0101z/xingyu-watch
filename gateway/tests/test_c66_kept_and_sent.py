@@ -65,7 +65,7 @@ def test_nothing_can_fail_any_more_once_the_memories_are_deleted(world, monkeypa
     client, ctx = world
     moon = add(client, "小月", id="moon")
     fill(client, ctx, moon, rig=False)
-    forget, exists, touch = MemoryStore.forget, Path.exists, Path.touch
+    forget, stat, touch = MemoryStore.forget, Path.stat, Path.touch
     deleted: list[bool] = []
 
     def refuse(real):
@@ -82,7 +82,7 @@ def test_nothing_can_fail_any_more_once_the_memories_are_deleted(world, monkeypa
 
     with monkeypatch.context() as m:
         m.setattr(MemoryStore, "forget", forget_it)
-        m.setattr(Path, "exists", refuse(exists))
+        m.setattr(Path, "stat", refuse(stat))
         m.setattr(Path, "touch", refuse(touch))
         answer = client.delete(f"/api/profiles/{moon}")
     there = moon in [p["id"] for p in client.get("/api/profiles").json()["profiles"]]

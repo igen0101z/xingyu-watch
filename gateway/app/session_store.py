@@ -22,7 +22,7 @@ from .config import DATA_DIR
 from .lang import tr
 from .profiles import annotate_user_message_with_time
 from .spoken import Reply, for_pages, from_text
-from .storage import StoreUnavailableError, atomic_write_json, backup_corrupt_file, backups_of, load_json_safe, note_that_it_is_gone, remove_for_good, set_aside
+from .storage import StoreUnavailableError, atomic_write_json, backup_corrupt_file, backups_of, is_there, load_json_safe, note_that_it_is_gone, remove_for_good, set_aside
 
 logger = logging.getLogger("watchbot.session")
 
@@ -44,6 +44,7 @@ class ChatMessage:
     source: str = "watch"  # "watch" | "web"
     profile_id: str = "qianwen"
     timestamp: float = field(default_factory=time.time)
+    refused: bool = False  # by the rules of the service, or cut off by them. Stays on the page, but no model gets it again (C-61)
 
 
 def _from_file(item: Any, profile_id: str) -> ChatMessage | None:
@@ -53,8 +54,8 @@ def _from_file(item: Any, profile_id: str) -> ChatMessage | None:
     when = item.get("timestamp", 0.0)
     if isinstance(when, bool) or not isinstance(when, (int, float)) or not math.isfinite(when):
         return None
-    known = {f.name for f in fields(ChatMessage)} - {"timestamp"}
-    return ChatMessage(**{"profile_id": profile_id, "timestamp": when, **{k: v for k, v in item.items() if k in known and isinstance(v, str) and (v or k == "text")}})
+    known = {f.name for f in fields(ChatMessage)} - {"timestamp", "refused"}
+    return ChatMessage(**{"profile_id": profile_id, "timestamp": when, "refused": item.get("refused") is True, **{k: v for k, v in item.items() if k in known and isinstance(v, str) and (v or k == "text")}})
 
 
 def _copies_of(path: Path) -> list[Path]:
@@ -66,8 +67,8 @@ def _whole(path: Path) -> Any:
     """What is in one of the files of a conversation. Nothing when it is missing or when it is not that at all, such as `{}`
     instead of the messages. When it cannot be read at the moment, that is an OSError."""
     try:
-        raw = json.loads(path.read_bytes().decode("utf-8"))
-    except (FileNotFoundError, ValueError):
+        raw = json.loads(path.read_bytes().decode("utf-8")) if is_there(path) else None
+    except ValueError:
         return None
     if path.name.lstrip(".").startswith("history_"):
         return raw if isinstance(raw, list) and (not raw or any(_from_file(item, "") for item in raw)) else None
@@ -128,13 +129,13 @@ class SessionHub:
             about = note.with_suffix("")
             if not (A_COPY.fullmatch(about.name) or A_BACKUP.fullmatch(about.name)):
                 continue  # somebody else's file can end like that too (C-71)
-            if note.suffix == ".gone" and about.exists():  # it could not be removed when it was deleted, such as a backup
-                remove_for_good(about)
-            elif not about.exists():
-                try:
+            try:
+                if not is_there(about):
                     note.unlink()
-                except OSError:
-                    pass
+                elif note.suffix == ".gone":  # it could not be removed when it was deleted, such as a backup
+                    remove_for_good(about)
+            except OSError:
+                pass  # the next start looks again
 
     def _sort_out(self, path: Path) -> bool:
         """Takes what was left of this file, if the file itself is not whole. Whether that is done. If not, it is `_in_doubt`:
@@ -151,7 +152,7 @@ class SessionHub:
             found = _whole(path)
             copies = sorted(_copies_of(path), key=lambda p: p.stat().st_mtime, reverse=True)
             if found is None or (path == talk and _readable(found) < len(found)):
-                whole = {left: raw for left in copies if not note_that_it_is_gone(left).exists() and (raw := _whole(left))}
+                whole = {left: raw for left in copies if not is_there(note_that_it_is_gone(left)) and (raw := _whole(left))}
                 best = None
                 if path != talk:
                     best = next(iter(whole), None) if _whole(talk) else None
@@ -166,7 +167,7 @@ class SessionHub:
                 if best is not None:
                     if found is not None:
                         self._keep(path, path)
-                    elif path.exists():
+                    elif is_there(path):
                         self._keep(path, path, "it cannot be used")  # nothing in it can be read here
                     best.replace(path)
                     copies.remove(best)
@@ -205,18 +206,17 @@ class SessionHub:
         }
         if path in self._in_doubt and not self._sort_out(path):
             return data
-        if path.exists():
-            try:
-                raw = json.loads(path.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    data["summary"] = str(raw.get("summary") or "").strip()
-                    data["summarized_up_to_id"] = str(raw.get("summarized_up_to_id") or "").strip()
-                    data["summarized_count"] = int(raw.get("summarized_count") or 0)
-                    data["updated_at"] = float(raw.get("updated_at") or 0.0)
-            except OSError:
-                return data  # it is read again the next time, and nothing is written until then
-            except Exception:
-                pass
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8")) if is_there(path) else None
+            if isinstance(raw, dict):
+                data["summary"] = str(raw.get("summary") or "").strip()
+                data["summarized_up_to_id"] = str(raw.get("summarized_up_to_id") or "").strip()
+                data["summarized_count"] = int(raw.get("summarized_count") or 0)
+                data["updated_at"] = float(raw.get("updated_at") or 0.0)
+        except OSError:
+            return data  # it is read again the next time, and nothing is written until then
+        except Exception:
+            pass
         self._summaries[profile_id] = data
         return data
 
@@ -226,8 +226,7 @@ class SessionHub:
             data = self._summaries.get(profile_id)
             path = self._summary_path(profile_id)
             if not data or not (data.get("summary") or "").strip():
-                if path.exists():
-                    path.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, data)
@@ -390,7 +389,8 @@ class SessionHub:
         msgs: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
         relevant = [m for m in msgs_src if m.role in ("user", "assistant") and m.text.strip()]
         keep_n = max(4, min(30, int(max_turns))) * 2
-        window = relevant[-keep_n:]
+        # What was refused takes its place: when the reason is something older, that has to move out of here in the end
+        window = [m for m in relevant[-keep_n:] if not m.refused]
         for m in window:
             msgs.append({"role": m.role, "content": m.text})
         if annotate_latest_time and window and msgs[-1]["role"] == "user":
@@ -459,10 +459,10 @@ class SessionHub:
             return [], ""  # later, when the file can be read
         last_id = str(cur_sum.get("summarized_up_to_id") or "").strip()
         if last_id:
-            idx = next((i for i, m in enumerate(overflow) if m.id == last_id), -1)
-            if idx >= 0:
-                overflow = overflow[idx + 1 :]
-        return [asdict(m) for m in overflow], str(cur_sum.get("summary") or "").strip()
+            # It can be in the window by now, when another model with a longer one is in use: then there is nothing new
+            idx = next((i for i, m in enumerate(relevant) if m.id == last_id), -1)
+            overflow = overflow[idx + 1 :]
+        return [asdict(m) for m in overflow if not m.refused], str(cur_sum.get("summary") or "").strip()
 
     async def add_message(
         self,
@@ -473,6 +473,7 @@ class SessionHub:
         engine: str = "omlx",
         source: str = "watch",
         profile_id: str | None = None,
+        refused: bool = False,
     ) -> ChatMessage:
         pid = profile_id or self._active_profile_id
         msg = ChatMessage(
@@ -482,10 +483,13 @@ class SessionHub:
             engine=engine,
             source=source,
             profile_id=pid,
+            refused=refused,
         )
         async with self._lock:
             bucket = self._ensure_loaded(pid)
             bucket.append(msg)
+            if refused and role == "user":
+                self._refuse(bucket, msg)
             if len(bucket) > MAX_HISTORY_ITEMS:
                 self._histories[pid] = bucket[-MAX_HISTORY_ITEMS:]
             self._save_history(pid)
@@ -494,14 +498,35 @@ class SessionHub:
                 spoken = for_pages(text if isinstance(text, Reply) else Reply(text, say_lang="ja"))
                 if spoken or for_pages(from_text(msg.text)):  # Chinese that also looks like it needs no note
                     self._keep_spoken(msg, spoken)
-        await self.broadcast_monitors({"type": "chat_message", "message": self.for_pages(msg)})
+        # It is written down already: whoever ends this turn meanwhile must not keep it from the pages that have not heard of it
+        await asyncio.shield(self.broadcast_monitors({"type": "chat_message", "message": self.for_pages(msg)}))
         return msg
+
+    def was_refused(self, msg: ChatMessage) -> None:
+        """Only the end of the answer says so, and the question is in the conversation by then."""
+        bucket = self._ensure_loaded(msg.profile_id)
+        if msg in bucket:  # not when it was cleared
+            self._refuse(bucket, msg)
+            self._save_history(msg.profile_id)
+
+    @staticmethod
+    def _refuse(bucket: list[ChatMessage], msg: ChatMessage) -> None:
+        """Also what was asked since the last answer that was allowed. Any of it can be the reason: when a question is ended
+        before the service has refused it, nobody hears of that, and the next one is refused because of it. A wrong key or a
+        busy service says nothing either: nobody had looked at the question. In doubt it is marked. One too many is only not
+        sent any more, but with one too few everything that follows would be refused."""
+        for m in reversed(bucket[: bucket.index(msg) + 1]):
+            if m.role != "user" and not m.refused:
+                break
+            m.refused = True
 
     def left_behind(self, profile_id: str) -> bool:
         """Whether there is anything of a conversation with this id."""
-        said = bool(self.get_history(profile_id)) or self._history_path(profile_id) in self._unread
-        copies = (left for path in self._files_of(profile_id) for left in _copies_of(path) if not note_that_it_is_gone(left).exists())
-        return bool(said or self.get_session_summary(profile_id)["summary"] or self._spoken_path(profile_id).exists() or any(copies))
+        path = self._history_path(profile_id)
+        said = bool(self.get_history(profile_id)) or (path in self._unread and is_there(path))  # an error, not the same answer for every id
+        others = any(is_there(path) for path in self._files_of(profile_id)[1:])
+        copies = (left for path in self._files_of(profile_id) for left in _copies_of(path) if not is_there(note_that_it_is_gone(left)))
+        return bool(said or others or any(copies))
 
     def _files_of(self, profile_id: str) -> tuple[Path, Path, Path]:
         return self._history_path(profile_id), self._summary_path(profile_id), self._spoken_path(profile_id)
@@ -553,6 +578,7 @@ class SessionHub:
         watch_id: str | None = None,
         device_id: str = "",
         auth_kind: str = "shared",
+        by_cookie: bool = False,
     ) -> None:
         """Register the active watch connection and close any prior one: one watch at a time (C-17)."""
         device_id = (device_id or "").strip()
@@ -570,7 +596,7 @@ class SessionHub:
             else:
                 self.close_in_background(old, code=4409, reason="Replaced by another watch")
         self._watches.add(ws)
-        self._watch_meta[ws] = {"watch_id": watch_id, "device_id": device_id, "auth_kind": auth_kind}
+        self._watch_meta[ws] = {"watch_id": watch_id, "device_id": device_id, "auth_kind": auth_kind, "by_cookie": by_cookie}
 
     def unregister_watch(self, ws: WebSocket) -> dict[str, Any] | None:
         self._watches.discard(ws)
@@ -601,9 +627,11 @@ class SessionHub:
         task.add_done_callback(lambda _done: self._closing.pop(ws, None))
 
     async def let_pages_sign_in_again(self) -> None:
-        """After the key or the password was changed. The page that changed it has just been given what it needs."""
+        """After the key or the password was changed. The page that changed it has just been given what it needs.
+        A real watch brings a key, not the cookie. It stays: a new key gets there over this connection."""
         await asyncio.sleep(0.5)  # until that has arrived there
-        for ws in list(self._monitors):
+        for ws in [*self._monitors, *(w for w in self._watches if self.get_watch_meta(w).get("by_cookie"))]:
+            self.unregister_watch(ws)  # what it still sends no longer counts
             self.close_in_background(ws, code=PAGES_COME_BACK, reason="Signed in by whom?")
 
     def is_closing(self, ws: WebSocket) -> bool:

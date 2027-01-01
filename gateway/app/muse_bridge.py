@@ -28,11 +28,11 @@ from typing import Any
 
 from .config import DATA_DIR
 from .lang import tr
-from .model_profiles import broken_off
+from .model_profiles import LLMHTTPError, broken_off
 from .muse_sdk import link_client, muse_api, server_hosts
 from .muse_sdk.link_client import DeviceDescription, HttpStreamError, LinkSession, Outcome, acknowledgement
 from .muse_sdk.muse_turn import AgentStatus, MuseTurn, Reply
-from .storage import NotSavedError, atomic_write_bytes, atomic_write_json, load_json_safe, sanitize_error_message, what_failed
+from .storage import NotSavedError, atomic_write_bytes, atomic_write_json, is_there, load_json_safe, sanitize_error_message, what_failed
 
 logger = logging.getLogger("watchbot.muse_bridge")
 
@@ -62,6 +62,14 @@ def normalize_muse_session_id(raw: str | None) -> str | None:
         return str(uuid.UUID(cleaned))
     except ValueError:
         return str(uuid.uuid5(_WATCHBOT_MUSE_SESSION_NS, f"watchbot-muse-chat:{cleaned}"))
+
+
+def _not_taken(status: Any, detail: str = "") -> RuntimeError:
+    """Muse did not take a message. What is too much, or wrong on its side, is said like with any other model (C-61)."""
+    if isinstance(status, int) and status >= 429:
+        return LLMHTTPError(status, detail)
+    suffix = f" ({sanitize_error_message(detail)})" if detail else ""
+    return RuntimeError(tr("Muse 拒絕對話請求：HTTP {what}{suffix}", what=status, suffix=suffix))
 
 
 def _chmod_600(path: Path) -> None:
@@ -323,7 +331,7 @@ class MuseBridgeClient:
             "ble_name": str(id_dict.get("ble_name") or "").strip(),
         }
 
-        before = {path: path.read_bytes() if path.exists() else None for path in self._files}
+        before = {path: path.read_bytes() if is_there(path) else None for path in self._files}
         try:
             self._save_pairing(clean_pairing)
             self._save_identity(clean_identity)
@@ -347,12 +355,13 @@ class MuseBridgeClient:
     def clear_pairing(self) -> dict[str, Any]:
         """Disconnect active session and wipe stored Muse credentials. Raises when one of them is still there."""
         failed: OSError | None = None
+        still_paired = False
         for path in self._files:
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
-                failed = exc
-        if failed is not None and self.pairing_path.exists():
+                failed, still_paired = exc, still_paired or path == self.pairing_path
+        if failed is not None and still_paired:
             raise NotSavedError(failed.errno, failed.strerror)
         self._generation += 1
         if self._session_stop is not None:
@@ -517,7 +526,7 @@ class MuseBridgeClient:
         try:
             vms, pairing, status = await self._fetch_vms()
         except Exception as exc:
-            err = sanitize_error_message(exc)
+            err = sanitize_error_message(exc, strip_urls=True)
             return {"ok": False, "error": tr("連線測試失敗：{why}", why=err), "status": self.status_dict()}
 
         if status == 401:
@@ -730,7 +739,7 @@ class MuseBridgeClient:
                 raise
             except Exception as exc:
                 self._state = "error"
-                self._last_error = sanitize_error_message(exc)
+                self._last_error = sanitize_error_message(exc, strip_urls=True)
                 logger.warning("Muse Bridge supervisor error: %s", self._last_error)
                 await self._wait_backoff(backoff)
                 backoff = min(backoff * 2.0, 60.0)
@@ -787,7 +796,7 @@ class MuseBridgeClient:
                 if exc.status == 404:
                     side_exists = False
                 else:
-                    raise
+                    raise _not_taken(exc.status) from exc
 
         turn = MuseTurn(target_session)
         emitted_len: dict[str, int] = {}
@@ -805,8 +814,7 @@ class MuseBridgeClient:
                         detail = err_obj
                 elif isinstance(resp, str):
                     detail = resp[:180]
-                suffix = f" ({sanitize_error_message(detail)})" if detail else ""
-                raise RuntimeError(tr("Muse 拒絕對話請求：HTTP {what}{suffix}", what=res.get('status'), suffix=suffix))
+                raise _not_taken(res.get("status"), detail)
             return acknowledgement(res)
 
         async def _dispatch_events(events: list[Any]) -> None:
@@ -956,6 +964,8 @@ class MuseBridgeClient:
 
             final_parts = [r.text.strip() for r in turn.replies.values() if r.text.strip()]
             return "\n".join(final_parts).strip()
+        except HttpStreamError as exc:
+            raise _not_taken(exc.status) from exc
         finally:
             if reader_task is not None and not reader_task.done():
                 reader_task.cancel()

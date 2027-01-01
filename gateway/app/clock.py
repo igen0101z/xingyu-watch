@@ -5,7 +5,7 @@ and it can be changed on the page 「語言與地區」. Until then it is Taipei
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 from zoneinfo import ZoneInfo
 
 FIRST = "Asia/Taipei"
@@ -49,6 +49,11 @@ def local(at: datetime | float | None = None) -> datetime:
 
 def day(at: datetime | float | None = None) -> str:
     return f"{local(at):%Y-%m-%d}"
+
+
+def last_day(start: datetime, end: datetime) -> date:
+    """Of something in a calendar. What ends at midnight does not go on that day any more; whole days are written like that too."""
+    return (end - timedelta(microseconds=1)).date() if end.date() > start.date() else start.date()
 
 
 def place(at: datetime | float | None = None) -> str:

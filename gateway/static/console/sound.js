@@ -91,7 +91,11 @@ export async function openMic(onSound) {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 } });
     if (!letGo()) {
       context = new (window.AudioContext || window.webkitAudioContext)();
+      // Safari can leave it asleep, as the click is long over by now, and then only silence is recorded. A second at most:
+      // waking it can take for ever, for example during a phone call, and the button must not wait for that
+      const awake = Promise.race([context.resume().catch(() => {}), new Promise((go) => setTimeout(go, 1000))]);
       await context.audioWorklet.addModule(new URL("./ears.js", import.meta.url));
+      await awake;
     }
     if (letGo()) { mine.leave(); return false; }
     const node = new AudioWorkletNode(context, "ears");
@@ -112,6 +116,8 @@ export async function openMic(onSound) {
   mic.on = true;
   return true;
 }
+
+export const micIsOpening = () => !!input && !mic.on;
 
 export function closeMic() {
   const was = input, on = mic.on;

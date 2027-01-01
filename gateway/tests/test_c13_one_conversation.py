@@ -295,7 +295,9 @@ def test_the_watch_is_told_whether_its_conversation_was_cleared(world: World, mo
         watch.send("text", text="問題")
         watch.until("status:idle")
         watch.send("text", text="/reset")
-        watch.until("subtitle:已清空對話")
+        while (told := json.loads(watch.ws.receive()["text"]))["type"] != "subtitle":
+            pass
+        assert (told["text"], told.get("system")) == ("已清空對話", True)  # the watch cannot tell by the words that these are not hers
         assert world.said() == []
 
         async def full_disk(self, profile_id):
@@ -552,7 +554,9 @@ def by_http(world: World, text: str) -> tuple[threading.Thread, list[dict]]:
     got: list[dict] = []
     t = threading.Thread(target=lambda: got.append(world.client.post("/api/send-text", json={"text": text}).json()))
     t.start()
-    time.sleep(0.3)
+    until = time.monotonic() + 5
+    while not any(text in world.said(who) for who in ("a", "b")) and time.monotonic() < until:  # not a fixed time: a busy computer needs longer
+        time.sleep(0.01)
     return t, got
 
 

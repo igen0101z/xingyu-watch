@@ -6,8 +6,11 @@ from Chinese, garbled in Japanese), clock times, `1,234`, `%` and `°C`, 兩點 
 
 from __future__ import annotations
 
+import os
 import re
+import sys
 import threading
+from functools import cache
 from types import SimpleNamespace
 from typing import Callable
 
@@ -110,9 +113,35 @@ def japanese_words(text: str) -> str:
 # ---------------- Phonemes ----------------
 
 
+@cache  # once
+def espeak_reads_any_folder() -> None:
+    """Windows. espeak-ng cannot open a path with a folder such as 小明 in it, and then ends this whole process without a word.
+    From the folder this service runs in, the rest of the path is always in English."""
+    from phonemizer.backend.espeak.api import EspeakAPI
+
+    usual = getattr(EspeakAPI, "_data_path_argument", None)
+    if usual is None:  # another version of phonemizer: folders with English names go on working
+        return
+
+    def from_here(data_path, *rest) -> bytes:
+        try:
+            path = os.path.relpath(data_path)
+        except ValueError:  # on another drive
+            path = str(data_path)
+        if path.isascii() and len(path) < 160:  # it keeps no longer ones
+            return path.encode()
+        if str(data_path).isascii():
+            return usual(data_path, *rest)
+        raise RuntimeError(f"espeak-ng cannot read its files in {data_path}. Move voice-cpu to a folder with an English name")
+
+    EspeakAPI._data_path_argument = staticmethod(from_here)
+
+
 def english() -> Callable[[str], str]:
     from misaki.espeak import EspeakFallback
 
+    if sys.platform == "win32":
+        espeak_reads_any_folder()
     espeak = EspeakFallback(british=False)
 
     def to_phonemes(text: str) -> str:

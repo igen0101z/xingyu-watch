@@ -990,7 +990,7 @@ def test_c20_point3_model_not_found_vs_wrong_url_and_ambiguous_404(
         (429, '{"error":{"message":"You exceeded your current quota"}}', "對話模型已達用量上限或請求過於頻繁（429）：You exceeded your current quota"),
         (418, "<html>teapot</html>", "對話模型回應錯誤（418）"),
         (409, "trouble with sk-abcdefghijklmnopqrstuvwx", "對話模型回應錯誤（409）：trouble with ***"),
-        (429, json.dumps({"error": {"code": "1113", "message": "餘額不足或無可用資源包"}}), "對話模型已達用量上限或請求過於頻繁（429）：餘額不足或無可用資源包"),
+        (429, json.dumps({"error": {"code": "1113", "message": "餘額不足或無可用資源包"}}), "對話模型的額度已用完或方案已到期（429）：餘額不足或無可用資源包"),
         (400, json.dumps({"error": {"message": 'Parameter "temperature" must be <= 1'}}), '對話模型拒絕要求（400）：Parameter "temperature" must be <= 1'),
         (400, json.dumps([{"error": {"message": "第一行\n第二行"}}]), "對話模型拒絕要求（400）：第一行 第二行"),
         (400, json.dumps({"detail": [{"loc": ["body"], "msg": "field required"}]}), "對話模型拒絕要求（400）：field required"),

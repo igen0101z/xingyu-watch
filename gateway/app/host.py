@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import sys
 
 import httpx
 
@@ -15,9 +16,21 @@ def in_container() -> bool:
     return bool(os.environ.get("WATCHBOT_IN_CONTAINER"))
 
 
+def speech_installer() -> str:
+    """Which installer of `voice-cpu` fits this computer: `docker`, `windows` or `linux`. Empty when it is not known."""
+    if in_container():
+        return "docker"
+    return {"win32": "windows", "linux": "linux"}.get(sys.platform, "")
+
+
 def beside(url: str) -> str:
     """The address of a service on the same computer, as it is reached from here."""
     return url.replace("127.0.0.1", DOCKER_HOST) if in_container() else url
+
+
+def usual_omlx() -> str:
+    """Where the shared oMLX is until an address is entered."""
+    return beside("http://127.0.0.1:8000/v1")
 
 
 def connection_advice(exc: BaseException) -> str:

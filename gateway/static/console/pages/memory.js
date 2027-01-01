@@ -3,11 +3,12 @@ import { computed, onActivated, onBeforeUnmount, onDeactivated, reactive, ref, w
 import { api, ask, attempt, toast } from "../api.js";
 import { Face } from "../components/Face.js";
 import { Pop } from "../components/Pop.js";
+import { keepsMemories } from "../components/Remembered.js";
 import { Switch } from "../components/Switch.js";
 import { ToSettings } from "../components/ToSettings.js";
 import { alsoUnsaved } from "../draft.js";
 import { L } from "../lang/index.js";
-import { onMessage, profileById, store } from "../store.js";
+import { active, onMessage, profileById, store } from "../store.js";
 import { MemorySettings } from "./memorySettings.js";
 
 const W = L.memory;
@@ -22,6 +23,13 @@ export const MemoryPage = {
     const heading = computed(() => (part.value === "shared" ? W.shared : person.value?.name || W.all));
     const count = (scope) => (scope === "all" ? store.memoryStats?.total : store.memoryStats?.by_scope?.[scope]) || "";
     watch(() => store.profiles, () => { if (!["all", "shared", "settings"].includes(part.value) && !person.value) part.value = "all"; });
+
+    // Nobody can see here which of them are left out. Another character has others, so it says nothing on that one's part.
+    const pinnedOver = computed(() => {
+      const here = active.value && ["all", "shared", store.activeId].includes(part.value) && keepsMemories(active.value);
+      const pinned = store.memoryStats?.core_by_scope || {}, n = (pinned.shared || 0) + (pinned[store.activeId] || 0), max = store.config.memory_max_pinned;
+      return here && n > max ? W.pinnedOver(n, max) : "";
+    });
 
     // ---- list and search ----
     const items = ref(null), query = ref(""), meaning = ref(true), found = ref(null), summary = ref(""), problem = ref("");
@@ -99,7 +107,7 @@ export const MemoryPage = {
       f.busy = false;
     }
 
-    return { L, W, store, part, person, heading, count, items, problem, summary, query, meaning, found, typed, pin, saveEdit, remove, about, unindexed, form, startAdding, add };
+    return { L, W, store, part, person, heading, count, pinnedOver, items, problem, summary, query, meaning, found, typed, pin, saveEdit, remove, about, unindexed, form, startAdding, add };
   },
   template: /* html */ `
     <section>
@@ -121,6 +129,7 @@ export const MemoryPage = {
             <h2>{{ heading }}<span class="sub">{{ summary }}</span></h2>
             <button type="button" class="btn fill" @click="startAdding"><icon name="plus" :size="20" />{{ W.add }}</button>
           </header>
+          <p v-if="pinnedOver" class="note">{{ pinnedOver }}</p>
           <div class="find">
             <icon name="search" :size="20" />
             <input v-model="query" type="search" :placeholder="W.search" :aria-label="W.search" autocomplete="off" />

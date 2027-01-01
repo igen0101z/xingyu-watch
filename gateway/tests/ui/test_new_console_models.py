@@ -380,6 +380,16 @@ def test_gemini_live_and_the_borrowed_key(server, open_page) -> None:
     expect(key).to_have_attribute("placeholder", "尚未設定")
     assert not model(server, "second")["llm_api_key_set"]
 
+    # Now the search of the memories uses the key of the other one, when it is done with Gemini
+    server.api("/api/model-profiles/second", {"llm_api_key": "AIza-own", "llm_model": "gemini-test"})
+    page.goto(f"{server.url}/#settings/model/second")
+    link.get_by_role("button", name="清除").click()
+    answer(page, "取消", says="清除後須重新輸入")
+    server.api("/api/config", {"memory_embedding_provider": "gemini", "memory_embedding_model": "embedder"})
+    page.reload()
+    link.get_by_role("button", name="清除").click()
+    answer(page, "取消", says="記憶搜尋也將無法使用")
+
 
 def test_what_claude_can_do_is_found_out_or_chosen(server, open_page) -> None:
     server.api("/api/model-profiles", {"id": "c", "name": "C", "llm_provider": "anthropic"})

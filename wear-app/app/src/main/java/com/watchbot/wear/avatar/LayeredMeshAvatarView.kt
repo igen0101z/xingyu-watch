@@ -1170,6 +1170,7 @@ class LayeredMeshAvatarView @JvmOverloads constructor(
         }
         paint.shader = bgShader
         paint.style = Paint.Style.FILL
+        paint.alpha = 255 // the mouth, drawn with the same paint, leaves it lower after the first words
         canvas.drawRect(0f, 0f, w, h, paint)
         paint.shader = null
     }

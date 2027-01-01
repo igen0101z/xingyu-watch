@@ -229,9 +229,10 @@ class _KokoroHolder:
             providers=["CPUExecutionProvider"],
         )
         vocab_cfg = str(self.paths["config"]) if "config" in self.paths else None
-        self._kokoro = Kokoro.from_session(sess, str(self.paths["voices"]), vocab_config=vocab_cfg)
-        self._voices_cache = sorted(self._kokoro.voices.files)
+        kokoro = Kokoro.from_session(sess, str(self.paths["voices"]), vocab_config=vocab_cfg)
+        self._voices_cache = sorted(kokoro.voices.files)
         self._to_phonemes = phonemes.chinese() if self.lang == "zh" else phonemes.japanese()
+        self._kokoro = kokoro  # last: from here on it counts as loaded
         logger.info("Loaded %s (%s) on CPU (%d threads)", self.model_id, self.paths["model"].name, self.threads)
 
     @property
@@ -248,6 +249,10 @@ class _KokoroHolder:
 
 
 NOBODY_SPOKE = "그"  # what SenseVoice hears in a quiet room, in noise and in a knock on the table: this one Korean syllable (C-68)
+# A fan or a hum becomes one short word: "Yeah.", "The.", "我。". Only then is the detector asked: quiet speech can escape it,
+# and a whole sentence was surely spoken by somebody
+_ONE_SHORT_WORD = re.compile(r"[a-z']{1,6}|[^\x00-\x7f]{1,2}", re.IGNORECASE)
+_SOMEBODY_SPEAKS = 0.3  # of 1. At 0.5 it also misses short words that are spoken quietly, at 0.2 a fan passes
 
 
 class _SenseVoiceHolder:
@@ -258,10 +263,42 @@ class _SenseVoiceHolder:
         self.threads = threads
         self._lock = threading.Lock()
         self._recognizer: Any = None
+        self._detector: Any = None
+        if "detector" not in paths:  # installed before 2027, and updated since then
+            logger.warning("There is no voice detector (silero_vad.onnx): noise is sometimes taken for a word. Run the installer again to get it.")
 
     @property
     def is_loaded(self) -> bool:
         return self._recognizer is not None
+
+    def _somebody_speaks(self, data: Any, sr: int) -> bool:
+        if "detector" not in self.paths or self._detector is False:
+            return True
+        try:
+            import numpy as np
+            import sherpa_onnx
+
+            if self._detector is None:
+                config = sherpa_onnx.VadModelConfig()
+                config.silero_vad.model = str(self.paths["detector"])
+                config.silero_vad.threshold = _SOMEBODY_SPEAKS
+                config.silero_vad.min_speech_duration = 0.05
+                config.silero_vad.min_silence_duration = 0.1
+                config.sample_rate = 16000  # the only one it knows, and what the Gateway sends
+                self._detector = sherpa_onnx.VoiceActivityDetector(config, buffer_size_in_seconds=30)
+            if sr != 16000:
+                data = np.interp(np.arange(0, len(data), sr / 16000), np.arange(len(data)), data)
+            data, step = np.concatenate([data, np.zeros(1024)]).astype(np.float32), 512
+            self._detector.reset()
+            for at in range(0, len(data) - step + 1, step):
+                self._detector.accept_waveform(data[at : at + step])
+                if self._detector.is_speech_detected():
+                    return True
+            return False
+        except Exception as exc:  # a damaged file must not cost the recognition
+            logger.warning("The voice detector does not work (%s)", type(exc).__name__)
+            self._detector = False
+            return True
 
     def _ensure_loaded(self) -> None:
         if self._recognizer is not None:
@@ -296,7 +333,8 @@ class _SenseVoiceHolder:
             stream.accept_waveform(sr, data)  # converts other sample rates to 16 kHz itself
             self._recognizer.decode_stream(stream)
             text = (stream.result.text or "").strip()
-            if re.sub(r"\W", "", text) == NOBODY_SPOKE:
+            word = re.sub(r"[^\w']", "", text)
+            if word == NOBODY_SPOKE or ((not word or _ONE_SHORT_WORD.fullmatch(word)) and not self._somebody_speaks(data, int(sr))):
                 text = ""
             raw_lang = str(getattr(stream.result, "lang", "") or "")
             clean_lang = raw_lang.replace("<|", "").replace("|>", "").strip()

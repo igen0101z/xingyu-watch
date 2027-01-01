@@ -10,15 +10,19 @@ import argparse
 import hashlib
 import json
 import shutil
+import ssl
 import sys
 import tarfile
 import urllib.request
 from dataclasses import dataclass
+from functools import partial
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
 VALID_COMPONENTS: tuple[str, ...] = ("asr", "zh", "ja")
 VALID_KOKORO_VARIANTS: tuple[str, ...] = ("fp16", "fp32")
+VOICE_DETECTOR = "silero_vad.onnx"
 # What the installer prints. `ComponentSpec.name` goes to the web console
 PLAN_NAMES = {"asr": "SenseVoice int8 (speech recognition)", "zh": "Kokoro v1.1-zh (Chinese speech)", "ja": "Kokoro v1.0 (Japanese and English speech)"}
 
@@ -34,6 +38,7 @@ class ModelArtifact:
     extract_tar_bz2: bool = False
     extracted_dir: str = ""
     required_files: tuple[str, ...] = ()
+    optional: bool = False  # the component works without it, so one that cannot be downloaded does not stop anything
 
 
 @dataclass(frozen=True)
@@ -99,7 +104,7 @@ def build_catalog(kokoro_variant: str = "fp16") -> dict[str, ComponentSpec]:
             source_name="FunAudioLLM/SenseVoice, packaged by sherpa-onnx",
             source_url="https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models",
             license_name="FunASR Model License",
-            license_note="not an open source license, attribution required, see voice-cpu/NOTICE",
+            license_note="not an open source license, attribution required, see voice-cpu/NOTICE; its voice detector, Silero VAD: MIT",
             artifacts=(
                 ModelArtifact(
                     filename="sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2",
@@ -109,6 +114,13 @@ def build_catalog(kokoro_variant: str = "fp16") -> dict[str, ComponentSpec]:
                     extract_tar_bz2=True,
                     extracted_dir="sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17",
                     required_files=("model.int8.onnx", "tokens.txt"),
+                ),
+                ModelArtifact(  # Silero VAD (MIT): whether anybody speaks at all (C-68)
+                    filename=VOICE_DETECTOR,
+                    url=f"https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/{VOICE_DETECTOR}",
+                    size_bytes=643_854,
+                    sha256="9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+                    optional=True,
                 ),
             ),
         ),
@@ -215,10 +227,11 @@ def resolve_component_paths(models_dir: Path, component_id: str, *, kokoro_varia
     if component_id == "asr":
         sv_root = base / "sensevoice"
         preferred = sv_root / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
-        if (preferred / "model.int8.onnx").is_file() and (preferred / "tokens.txt").is_file():
-            return {"model": preferred / "model.int8.onnx", "tokens": preferred / "tokens.txt", "dir": preferred}
-        if (sv_root / "model.int8.onnx").is_file() and (sv_root / "tokens.txt").is_file():
-            return {"model": sv_root / "model.int8.onnx", "tokens": sv_root / "tokens.txt", "dir": sv_root}
+        detector = sv_root / VOICE_DETECTOR
+        found = {"detector": detector} if detector.is_file() else {}  # installations from before 2027 do not have it
+        for folder in (preferred, sv_root):
+            if (folder / "model.int8.onnx").is_file() and (folder / "tokens.txt").is_file():
+                return {"model": folder / "model.int8.onnx", "tokens": folder / "tokens.txt", "dir": folder, **found}
         return {}
 
     if component_id == "zh":
@@ -270,6 +283,7 @@ def inspect_installed(models_dir: Path, *, kokoro_variant: str = "fp16") -> dict
             "role": spec.role,
             "languages": list(spec.languages),
             "installed": bool(paths),
+            "missing": [a.filename for a in spec.artifacts if a.optional and paths and not (Path(models_dir) / spec.subdir / a.filename).is_file()],
             "model_file": model_file.name if model_file else "",
             "download_bytes": spec.total_download_bytes,
             "download_mb": round(spec.total_download_bytes / 1_000_000, 1),
@@ -281,12 +295,24 @@ def inspect_installed(models_dir: Path, *, kokoro_variant: str = "fp16") -> dict
     return out
 
 
-def _default_download(url: str, dest: Path) -> None:
+def _trusted() -> ssl.SSLContext:
+    """What the computer trusts, and the list of Mozilla. A new Windows knows few authorities and only learns of
+    the others through its own programs, so Python alone could not download anything there."""
+    context = ssl.create_default_context()
+    try:
+        import certifi  # not at the top: the installers also show the plan with a Python that has no packages
+    except ImportError:
+        return context
+    context.load_verify_locations(certifi.where())
+    return context
+
+
+def _default_download(url: str, dest: Path, timeout: float = 300) -> None:
     tmp = dest.with_suffix(dest.suffix + ".part")
     tmp.parent.mkdir(parents=True, exist_ok=True)
     req = urllib.request.Request(url, headers={"User-Agent": "watchbot-voice-cpu/0.1"})
     try:
-        with urllib.request.urlopen(req, timeout=300) as resp, open(tmp, "wb") as out:
+        with urllib.request.urlopen(req, timeout=timeout, context=_trusted()) as resp, open(tmp, "wb") as out:
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
@@ -311,6 +337,7 @@ def install_components(
     selected = parse_components(components)
     catalog = build_catalog(kokoro_variant=kokoro_variant)
     dl_fn = downloader or _default_download
+    dl_optional = downloader or partial(_default_download, timeout=10)  # in Docker this runs before every start, and must not hold it up
     base = Path(models_dir)
     base.mkdir(parents=True, exist_ok=True)
 
@@ -322,9 +349,10 @@ def install_components(
         for art in spec.artifacts:
             if art.extract_tar_bz2 and art.extracted_dir:
                 extracted_path = comp_dir / art.extracted_dir
-                if extracted_path.is_dir() and all((extracted_path / f).is_file() for f in art.required_files):
-                    continue
                 archive_path = comp_dir / art.filename
+                # The archive goes when it is unpacked, so one that is still there was interrupted
+                if all((extracted_path / f).is_file() for f in art.required_files) and (keep_archive or not archive_path.exists()):
+                    continue
                 if not verify_sha256(archive_path, art.sha256):
                     dl_fn(art.url, archive_path)
                     if not verify_sha256(archive_path, art.sha256):
@@ -339,10 +367,15 @@ def install_components(
                 dest = comp_dir / art.filename
                 if verify_sha256(dest, art.sha256):
                     continue
-                dl_fn(art.url, dest)
-                if not verify_sha256(dest, art.sha256):
-                    dest.unlink(missing_ok=True)
-                    raise RuntimeError(f"SHA-256 check failed for {art.filename}. The file was deleted")
+                try:
+                    (dl_optional if art.optional else dl_fn)(art.url, dest)
+                    if not verify_sha256(dest, art.sha256):
+                        dest.unlink(missing_ok=True)
+                        raise RuntimeError(f"SHA-256 check failed for {art.filename}. The file was deleted")
+                except (OSError, RuntimeError, HTTPException) as exc:
+                    if not art.optional:
+                        raise
+                    print(f"Not downloaded: {art.filename} ({exc}). Recognition works without it, but noise is sometimes taken for a word. Run this again to get it.", file=sys.stderr)
         installed_summary.append({"id": cid, "name": spec.name, "license": spec.license_name})
     return {"ok": True, "installed": installed_summary, "status": inspect_installed(base, kokoro_variant=kokoro_variant)}
 
@@ -393,17 +426,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_plan = sub.add_parser("plan", help="Show what will be downloaded, sizes, and licenses without downloading.")
     p_plan.add_argument("--components", default="asr,zh,ja")
-    p_plan.add_argument("--variant", choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_plan.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
 
     p_inst = sub.add_parser("install", help="Download and SHA-256 verify selected components.")
     p_inst.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))
     p_inst.add_argument("--components", default="asr,zh,ja")
-    p_inst.add_argument("--variant", choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_inst.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
     p_inst.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt.")
 
     p_stat = sub.add_parser("status", help="Show installed components as JSON.")
     p_stat.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))
-    p_stat.add_argument("--variant", choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_stat.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
 
     p_rm = sub.add_parser("uninstall", help="Remove installed components.")
     p_rm.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))
@@ -414,7 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_download_plan(args.components, kokoro_variant=args.variant))
         return 0
     if args.cmd == "status":
-        print(json.dumps(inspect_installed(Path(args.models_dir), kokoro_variant=args.variant), ensure_ascii=False, indent=2))
+        print(json.dumps(inspect_installed(Path(args.models_dir).expanduser(), kokoro_variant=args.variant), ensure_ascii=False, indent=2))
         return 0
     if args.cmd == "install":
         comps = parse_components(args.components)
@@ -426,11 +459,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if ans not in ("y", "yes"):
                 print("Canceled. Nothing was downloaded.")
                 return 0
-        install_components(Path(args.models_dir), comps, kokoro_variant=args.variant)
+        try:
+            install_components(Path(args.models_dir).expanduser(), comps, kokoro_variant=args.variant)
+        except (OSError, RuntimeError) as e:
+            print(f"The models were not installed: {e}\nThe ones that are complete stay. Run this again to go on.", file=sys.stderr)
+            return 1
         print("The models were downloaded and their SHA-256 checked.")
         return 0
     if args.cmd == "uninstall":
-        res = uninstall_components(Path(args.models_dir), parse_components(args.components))
+        res = uninstall_components(Path(args.models_dir).expanduser(), parse_components(args.components))
         print(json.dumps(res, ensure_ascii=False))
         return 0
     return 0

@@ -237,7 +237,7 @@ def test_an_english_answer_that_was_cut_off(engine: str) -> None:
     _, _, _, calls = asyncio.run(_run_engine_scenario(engine, ["[happy] Hello there!||你好呀！\nI saw a cat. It was"], language_mode="en", subtitle_language="zh-TW", stop_reason=cut))
     assert calls == [("Hello there!", "en")]
     text, _, _, calls = asyncio.run(_run_engine_scenario(engine, ["[happy] I was thin"], language_mode="en", subtitle_language="zh-TW", stop_reason=cut))
-    assert "Could you say that again?" in calls[0][0] and "再說一次" in for_pages(text)["lines"][0]["show"]
+    assert text == "" and calls == []
 
 
 @pytest.mark.parametrize(

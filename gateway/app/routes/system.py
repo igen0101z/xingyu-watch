@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import socket
+from dataclasses import replace
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -13,14 +14,16 @@ from ..auth import (
     AUTH_COOKIE_NAME,
     keep_signed_in,
     normalize_watch_ws_url,
+    watch_would_use,
 )
 from ..config import RuntimeConfigUpdate
-from ..context import NO_CHARACTER, ApiTurn, AppContext
+from ..context import NO_CHARACTER, ApiTurn, AppContext, Exchange
 from ..engines import EngineCallbacks
+from ..engines.reply_pipeline import NO_ANSWER
 from .. import clock
 from ..host import in_container
 from ..lang import tr
-from ..profiles import CharacterProfile, CharacterProfileUpdate
+from ..profiles import CharacterProfileUpdate
 from ..readiness import look
 from ..storage import StoreUnavailableError, what_failed
 from ..voice_service import format_service_error
@@ -81,12 +84,19 @@ class TextTurnRequest(BaseModel):
 def build_system_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
 
+    def checked_public_url(raw: str) -> str:
+        """One that was saved before the watch's rule was checked here stays until it is changed: it must not hold up the rest."""
+        url = normalize_watch_ws_url(raw)
+        if url and not watch_would_use(url) and url != normalize_watch_ws_url(ctx.config_mgr.settings.watchbot_public_url):
+            url = ""
+        if raw and not url:
+            raise HTTPException(status_code=400, detail=tr("外網網址格式錯誤，須以 https 或 wss 開頭"))
+        return url
+
     @router.post("/api/remote/push-watch")
     async def push_remote_to_watch(req: PushRemoteWatchRequest) -> dict[str, Any]:
         raw_url = (req.remote_url or ctx.config_mgr.settings.watchbot_public_url or "").strip()
-        ws_url = normalize_watch_ws_url(raw_url)
-        if raw_url and not ws_url:
-            raise HTTPException(status_code=400, detail=tr("外網網址格式錯誤，須以 https 或 wss 開頭"))
+        ws_url = checked_public_url(raw_url)
         if raw_url:
             ctx.config_mgr.update(RuntimeConfigUpdate(watchbot_public_url=ws_url))
         token = ctx.expected_token()
@@ -161,20 +171,22 @@ def build_system_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/config")
     async def update_config(patch: RuntimeConfigUpdate, request: Request, response: Response) -> dict[str, Any]:
         if patch.watchbot_public_url is not None:
-            raw_pub = patch.watchbot_public_url.strip()
-            patch.watchbot_public_url = normalize_watch_ws_url(raw_pub) if raw_pub else ""
-            if raw_pub and not patch.watchbot_public_url:
-                raise HTTPException(status_code=400, detail=tr("外網網址格式錯誤，須以 https 或 wss 開頭"))
+            patch.watchbot_public_url = checked_public_url(patch.watchbot_public_url.strip())
         if patch.timezone and not clock.known(patch.timezone):
             raise HTTPException(status_code=400, detail=tr("不支援的時區：{name}", name=patch.timezone))
         new_key = (patch.watchbot_access_token or "").strip()
         if new_key and new_key != "***" and new_key != ctx.expected_token() and len(new_key) < 16:
             raise HTTPException(status_code=400, detail=tr("存取金鑰至少需要 16 個字元"))
+        if patch.watchbot_access_token is not None and not new_key and in_container():
+            # Without a key only this computer gets in, and in Docker nobody is on this computer: its browser comes from outside (C-61)
+            raise HTTPException(status_code=400, detail=tr("在 Docker 中無法清除存取金鑰，請改為產生新的金鑰"))
         if patch.searxng_base_url is not None:
             raw_sx = patch.searxng_base_url.strip()
             patch.searxng_base_url = normalize_searxng_url(raw_sx) if raw_sx else ""
         key_before = ctx.expected_token()
         ctx.config_mgr.update(patch)
+        if patch.model_fields_set & {"omlx_base_url", "omlx_api_key", "omlx_llm_model", "searxng_base_url"}:
+            ctx.offer_tools_again()
         await ctx.voice_service.on_config_changed()
         if (key_now := ctx.expected_token()) != key_before:
             if key_now:
@@ -318,17 +330,26 @@ def build_system_router(ctx: AppContext) -> APIRouter:
                 return {"ok": False, "error": tr(NO_CHARACTER)}
             await ctx.stop_turns()
             await ctx.stop_voices()
-            turn = ApiTurn(ctx, prof.id, first_watch, callbacks, answer(req, text, prof, callbacks))
+            exchange = Exchange(ctx, prof, ctx.active_engine().name, req.source, text)
+            turn = ApiTurn(exchange, first_watch, callbacks, answer(exchange, callbacks))
             ctx.sessions.add(turn)
         try:
             await asyncio.wait({turn.task})
         finally:
             ctx.sessions.discard(turn)
-        return {"ok": False, "error": tr("回答已中斷")} if turn.task.cancelled() else turn.task.result()
+        if not turn.task.cancelled():
+            return turn.task.result()
+        if exchange.shown is None:
+            return {"ok": False, "error": tr("回答已中斷")}
+        return said(exchange)  # only not spoken to the end
 
-    async def answer(req: TextTurnRequest, text: str, prof: CharacterProfile, callbacks: EngineCallbacks) -> dict[str, Any]:
-        engine = ctx.active_engine()
-        await ctx.hub.add_message("user", text, engine=engine.name, source=req.source, profile_id=prof.id)
+    def said(exchange: Exchange) -> dict[str, Any]:
+        reply, emotion = exchange.shown
+        return {"ok": True, "reply": reply, "emotion": emotion, "engine": exchange.engine, "profile_id": exchange.prof.id}
+
+    async def answer(exchange: Exchange, callbacks: EngineCallbacks) -> dict[str, Any]:
+        engine, prof, text = ctx.active_engine(), exchange.prof, exchange.question
+        await exchange.keep()
         eff_prompt, tel_badge = await ctx.build_prompt_with_telemetry(prof, user_text=text)
         if tel_badge:
             badge_msg = {"type": "telemetry_badge", "text": tel_badge, "profile_id": prof.id}
@@ -346,17 +367,19 @@ def build_system_router(ctx: AppContext) -> APIRouter:
             if engine.name in ("omlx", "openai_compat", "anthropic", "hybrid")
             else text
         )
+        told: list[str] = []
+
+        async def on_error(why: str) -> None:
+            told.append(why)
+            await callbacks.on_error(why)
+
         try:
-            reply, emotion = await engine.handle_text_turn(llm_text, history[:-1], callbacks)
-            if reply and ctx.profile_mgr.get(prof.id) is not None:  # deleted meanwhile: nothing may be written for her again
-                await ctx.hub.add_message("assistant", reply, emotion=emotion, engine=engine.name, source=req.source, profile_id=prof.id)
-                if engine.name != "muse_bridge":
-                    ctx.memory_extractor.schedule(prof.id)
-                    ctx.context_summarizer.maybe_schedule(prof.id, keep_turns=ctx_turns)
-                await ctx.count_talk(prof, text)
-            return {"ok": True, "reply": reply, "emotion": emotion, "engine": engine.name, "profile_id": prof.id}
+            exchange.answered(*await engine.handle_text_turn(llm_text, history[:-1], exchange.noting(replace(callbacks, on_error=on_error))))
+            await exchange.keep()
+            return said(exchange) if exchange.shown is not None else {"ok": False, "error": told[-1] if told else tr(NO_ANSWER)}
         except Exception as exc:
             logger.error("Text turn failed (%s): %s", engine.name, what_failed(exc))
+            await exchange.keep()
             err_msg = format_service_error(exc, kind="llm")
             await callbacks.on_error(err_msg)
             await callbacks.on_status("idle")

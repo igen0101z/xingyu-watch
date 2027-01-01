@@ -40,15 +40,15 @@ Requires [Git](https://git-scm.com/downloads/win). If the computer doesn’t hav
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
-cd xingyu-watch\gateway
-powershell -ExecutionPolicy Bypass -File .\run.ps1
+cd xingyu-watch
+.\start-windows.bat
 ```
 
-Open `http://localhost:18765` on the same computer. To connect a watch or other devices, generate an access key in **Settings → Watch & network**.
+The console opens in the browser when it is ready. Next time, double-click `start-windows.bat` in the `xingyu-watch` folder. To connect a watch or other devices, generate an access key in **Settings → Watch & network**.
 
 - On the first start, Windows Firewall asks whether to allow Python. To connect a watch or other devices, choose **Allow**.
 - Keep the window open. Closing it stops the Gateway.
-- Speech without a graphics card (`voice-cpu`) has no installer for Windows yet. To use it, choose Docker instead.
+- For speech without a graphics card, [add `voice-cpu`](#speech). It starts and stops together with the Gateway.
 
 ## Character and model
 
@@ -72,13 +72,15 @@ You can chat by text without it. Gemini Live does not need a separate speech ser
 
 A vLLM-Omni or SGLang-Omni server runs one model. Enter only the one it runs. Characters whose voice needs another model use that one instead.
 
-**Adding `voice-cpu`**: run this in the `xingyu-watch` folder. The first time, it downloads about 572 MB of models and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
+**Adding `voice-cpu`**: run the command for the way you installed the Gateway, in the `xingyu-watch` folder. It downloads about 572 MB of models and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
 
-```bash
-docker compose --profile voice-cpu up -d
-```
+| Installed with | Command |
+|---|---|
+| Docker | `docker compose --profile voice-cpu up -d`. The models are downloaded after the container starts; follow it with `docker compose logs -f voice-cpu` |
+| Windows | `powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1`, then close the Gateway and start it again. If the computer does not have the Microsoft Visual C++ Runtime (about 19 MB), it is installed too, and Windows asks for permission |
+| Debian, Ubuntu | `cd voice-cpu`, then `./install.sh` as root |
 
-Then go to **Settings → Speech**, choose **The Gateway’s host (CPU)**, select **Use as main service** and save. To run it without Docker, see [`voice-cpu`](../voice-cpu/README.md).
+Then go to **Settings → Speech**, choose **The Gateway’s host (CPU)**, select **Use as main service** and save. For other options and how to remove it, see [`voice-cpu`](../voice-cpu/README.md).
 
 > Browsers only allow the microphone over HTTPS or on `localhost`. To talk from another device, set up HTTPS first, or use the watch.
 
@@ -156,8 +158,10 @@ Conversations, memories and settings are in `gateway/data/`. A key that you set 
 |---|---|
 | Docker | `git pull`, then `docker compose up -d --build` (with `voice-cpu`, add `--profile voice-cpu` before `up`) |
 | Debian, Ubuntu | `git pull`, then `bash gateway/deploy/install-lxc.sh` (with `voice-cpu`, also `systemctl restart watchbot-voice-cpu`) |
-| Windows | Close the Gateway, run `git pull`, then `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
+| Windows | Close the Gateway, run `git pull`, then start it again with `start-windows.bat` (this also updates `voice-cpu`) |
 | Watch | Download the new `xingyu-watch.apk` and install it again as in step 3 of [Watch](#watch). You do not need to pair it with the console again. If you built the app yourself, build and install it again instead |
+
+If you added `voice-cpu` on Debian or Ubuntu with version 0.9.0 or earlier, run its install command under [Speech](#speech) once more and choose the same parts as before. It then also gets a small model (0.6 MB) that keeps noise from being taken for a word. Docker downloads it by itself.
 
 ## Meta Muse (beta)
 

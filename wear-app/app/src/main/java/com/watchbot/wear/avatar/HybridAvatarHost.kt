@@ -14,12 +14,13 @@ import android.widget.FrameLayout
 class HybridAvatarHost(
     private val context: Context,
     container: FrameLayout,
+    avatarId: String,
 ) : WatchAvatarController {
 
     private val proceduralView = ProceduralAnimeAvatarView(context)
     private val meshView = LayeredMeshAvatarView(context)
 
-    private var currentAvatarId: String = "qianwen"
+    private var currentAvatarId: String = RigSyncManager.safeAvatarId(avatarId)
     private var currentThemeColorHex: String? = null
     private var usingMesh: Boolean = false
     private var renderingActive: Boolean = false

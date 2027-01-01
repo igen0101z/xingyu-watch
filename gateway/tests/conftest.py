@@ -108,6 +108,18 @@ _WebSocketTestSession.__exit__ = _ws_exit_ignoring_cancellation  # type: ignore[
 add_two_characters(_SESSION_DATA_DIR / "profiles.json")  # for the app that `app.main` makes when it is imported
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """`WATCHBOT_TEST_PART=2/4` runs every fourth test, beginning with the second: CI shares them out among several machines.
+    One after the other, so that the slow ones, which stand together, do not all go to the same machine."""
+    if not (part := os.environ.get("WATCHBOT_TEST_PART")):
+        return
+    number, parts = map(int, part.split("/"))
+    if not 1 <= number <= parts:
+        raise pytest.UsageError(f"WATCHBOT_TEST_PART={part}: there is no such part")
+    config.hook.pytest_deselected(items=[item for i, item in enumerate(items) if i % parts != number - 1])
+    items[:] = items[number - 1::parts]
+
+
 @pytest.fixture(autouse=True)
 def isolate_gateway_data_dir(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Guarantee every test runs against an isolated temp data directory and never mutates real `gateway/data/`.

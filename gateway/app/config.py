@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 from pathlib import Path
+from stat import S_ISREG
 from typing import Any, Callable, Literal
 from urllib.parse import urlparse
 
@@ -14,7 +15,8 @@ from pydantic import BaseModel, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from . import clock, lang
-from .storage import atomic_write_json, load_json_safe, what_failed
+from .host import usual_omlx
+from .storage import atomic_write_json, is_there, load_json_safe, what_failed
 
 logger = logging.getLogger("watchbot.config")
 
@@ -34,9 +36,10 @@ def load_gateway_dotenv(env_path: Path | None = None) -> bool:
     `WATCHBOT_MCP_ALLOWED_COMMANDS`, `WATCHBOT_DATA_DIR`, etc.) work when edited in `.env`.
     """
     target = env_path or (GATEWAY_DIR / ".env")
-    if not target.is_file():
+    if not is_there(target) or not S_ISREG(target.stat().st_mode):  # Docker makes a folder of it when it is missing
         return False
-    return bool(load_dotenv(dotenv_path=target, override=False))
+    with open(target, encoding="utf-8") as file:  # asked for its path, python-dotenv does not say when it cannot be read
+        return bool(load_dotenv(stream=file, override=False))
 
 
 _SKIP_DOTENV = (os.environ.get("WATCHBOT_SKIP_DOTENV") or "").strip().lower() in ("1", "true", "yes")
@@ -67,7 +70,7 @@ class GatewaySettings(BaseSettings):
     watchbot_cors_origins: str = ""
 
     # Mac oMLX settings. Which model answers is chosen in the console; the voice models are what oMLX calls the published ones
-    omlx_base_url: str = "http://127.0.0.1:8000/v1"
+    omlx_base_url: str = Field(default_factory=usual_omlx)
     omlx_api_key: str = "not-needed"
     omlx_llm_model: str = ""
     omlx_stt_model: str = "mlx-community--Qwen3-ASR-1.7B-8bit"
@@ -267,6 +270,12 @@ def _url_origin_key(raw_url: str) -> str:
     return f"{scheme}://{host}:{port}" if host else ""
 
 
+def max_pinned_memories(max_items: int) -> int:
+    """How many of the pinned memories go along with a conversation, when `max_items` is the setting for all of them together.
+    Whoever has set that lower than it comes wants short requests."""
+    return max_items if max_items < GatewaySettings.model_fields["memory_max_prompt_items"].default else max(40, min(max_items, 60))
+
+
 def omlx_key_for(settings: GatewaySettings, url: str) -> str:
     """The shared key belongs to the shared oMLX: a model or a voice at another address does not get it (C-62)."""
 
@@ -321,7 +330,7 @@ class ConfigManager:
         clock.use(self.settings.timezone)
 
     def _load_overrides(self) -> None:
-        if not RUNTIME_CONFIG_PATH.exists():
+        if not is_there(RUNTIME_CONFIG_PATH):
             return
         raw, was_corrupt = load_json_safe(RUNTIME_CONFIG_PATH, kind=dict, log=logger)
         if was_corrupt:
@@ -490,6 +499,7 @@ class ConfigManager:
 
     def public_dict(self) -> dict:
         data = self.settings.model_dump()
+        data["memory_max_pinned"] = max_pinned_memories(self.settings.memory_max_prompt_items)  # for the page of the memories
         data["ja_subtitle_mode"] = "ja" if self.settings.subtitle_language == "original" else "zh_tw"  # for the original console
         has_key = bool(data.get("gemini_api_key"))
         data["gemini_api_key_set"] = has_key

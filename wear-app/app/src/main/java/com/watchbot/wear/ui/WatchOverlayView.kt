@@ -24,13 +24,14 @@ import com.watchbot.wear.avatar.BotStatus
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.min
 
 /**
  * What lies over the character on the main screen:
  * - Top stays 100% uncluttered: curved 10-o'clock date, 2-o'clock battery, hairline accent arc, clean clock
  * - Bottom: one round button to talk, see `TalkButton`
- * - Synced bottom subtitles. The ring while it listens, thinks or speaks is `StatusRing`
+ * - Above it what she says, or a message in a box, see `ScreenText`. The ring while it listens, thinks or speaks is `StatusRing`
  */
 class WatchOverlayView @JvmOverloads constructor(
     context: Context,
@@ -53,8 +54,7 @@ class WatchOverlayView @JvmOverloads constructor(
         private set
     private val talkButton = TalkButton(context)
     private var batteryPercent: Int = 100
-    private var subtitle: String = ""
-    private var subtitleHideAtMs: Long = 0L
+    private val words = ScreenText()
     private var telemetryBadge: String = ""
     private var telemetryBadgeHeading: String = "" // a small line above it
     private var telemetryBadgeHideAtMs: Long = 0L
@@ -69,10 +69,9 @@ class WatchOverlayView @JvmOverloads constructor(
         override fun run() {
             if (!clockActive) return
             val nowMs = System.currentTimeMillis()
-            if (subtitleHideAtMs > 0L && nowMs >= subtitleHideAtMs) {
-                subtitle = ""
-                subtitleHideAtMs = 0L
-            }
+            timeFmt.timeZone = TimeZone.getDefault() // the app can stay open on a journey
+            dateFmt.timeZone = timeFmt.timeZone
+            words.removeOld(nowMs)
             if (telemetryBadgeHideAtMs > 0L && nowMs >= telemetryBadgeHideAtMs) {
                 telemetryBadge = ""
                 telemetryBadgeHideAtMs = 0L
@@ -87,7 +86,10 @@ class WatchOverlayView @JvmOverloads constructor(
         clockActive = active
         handler.removeCallbacks(clockTicker)
         if (active) {
+            words.screenOn(System.currentTimeMillis())
             handler.post(clockTicker)
+        } else {
+            words.screenOff(System.currentTimeMillis())
         }
     }
 
@@ -119,12 +121,11 @@ class WatchOverlayView @JvmOverloads constructor(
         setShadowLayer(5f, 0f, 2f, Color.argb(230, 0, 0, 0))
     }
 
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
+    private val messagePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     }
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
@@ -201,43 +202,27 @@ class WatchOverlayView @JvmOverloads constructor(
     }
 
     fun showLiveCue(sentence: String) {
-        val cleaned = sentence.trim()
-        if (cleaned.isEmpty()) return
-        subtitle = cleaned
-        subtitleHideAtMs = 0L
+        words.say(sentence)
         invalidate()
     }
 
     fun scheduleSubtitleFadeAfterAudio(delayMs: Long = 3200L) {
-        if (subtitle.isNotBlank()) {
-            subtitleHideAtMs = maxOf(subtitleHideAtMs, System.currentTimeMillis() + delayMs) // a message keeps its own time
-        }
+        words.fadeSubtitle(delayMs, System.currentTimeMillis())
     }
 
-    fun clearSubtitle() {
-        subtitle = ""
-        subtitleHideAtMs = 0L
+    /** What she says and the message. */
+    fun clearWords() {
+        words.clear()
         invalidate()
     }
 
     fun updateSubtitle(text: String, append: Boolean, final: Boolean) {
-        val combined = if (append) subtitle + text else text
-        subtitle = extractActiveSentence(combined)
-        subtitleHideAtMs = if (final) System.currentTimeMillis() + 4500L else 0L
+        words.write(text, append, final, System.currentTimeMillis())
         invalidate()
     }
 
-    private fun extractActiveSentence(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.length <= 32) return trimmed
-        val parts = trimmed.split(Regex("(?<=[。！？!?\\n])"))
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-        return parts.lastOrNull() ?: trimmed
-    }
-
     /** One line, or a small heading and a larger line below it. A name that somebody made up can be long: it gets smaller, then it is cut (C-74). */
-    private fun drawBadge(canvas: Canvas, w: Float, h: Float, cx: Float, r: Float, accent: Int) {
+    private fun drawBadge(canvas: Canvas, w: Float, h: Float, cx: Float, r: Float) {
         val two = telemetryBadgeHeading.isNotBlank()
         val top = h * 0.236f - r * 0.055f
         val tall = r * (if (two) 0.225f else 0.110f)
@@ -254,14 +239,11 @@ class WatchOverlayView @JvmOverloads constructor(
         val wide = maxOf(headW, badgeTextPaint.measureText(line)) + r * (if (two) 0.16f else 0.12f)
 
         rect.set(cx - wide * 0.5f, top, cx + wide * 0.5f, top + tall)
-        fillPaint.color = Color.argb(198, 12, 18, 34)
+        fillPaint.color = WatchConsoleTheme.boxColor(buttonColors)
         canvas.drawRoundRect(rect, corner, corner, fillPaint)
-        strokePaint.color = Color.argb(165, Color.red(accent), Color.green(accent), Color.blue(accent))
-        strokePaint.strokeWidth = r * 0.0055f
-        canvas.drawRoundRect(rect, corner, corner, strokePaint)
 
         fun middle(y: Float) = y - (badgeTextPaint.ascent() + badgeTextPaint.descent()) * 0.5f
-        badgeTextPaint.color = Color.argb(246, 248, 250, 252)
+        badgeTextPaint.color = WatchConsoleTheme.boxText(buttonColors)
         canvas.drawText(line, cx, middle(top + tall * (if (two) 0.66f else 0.5f)), badgeTextPaint)
         if (!two) return
         badgeTextPaint.textSize = headSize
@@ -269,9 +251,15 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawText(telemetryBadgeHeading, cx, middle(top + tall * 0.27f), badgeTextPaint)
     }
 
+    /** Something the watch or the Gateway has to say, not the character. */
     fun showTransientMessage(msg: String, durationMs: Long = 3000L) {
-        subtitle = msg
-        subtitleHideAtMs = System.currentTimeMillis() + durationMs
+        words.show(msg, durationMs, System.currentTimeMillis())
+        invalidate()
+    }
+
+    /** How something ended. With the screen off it waits until somebody can read it. */
+    fun showResult(msg: String) {
+        words.show(msg, 4500L, System.currentTimeMillis(), waits = true)
         invalidate()
     }
 
@@ -326,16 +314,13 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawTextOnPath(text, arcPath, 0f, vOffset, arcTextPaint)
     }
 
-    /** A sentence between the face and the button: a long one gets smaller, and one that still does not fit ends with "…". */
-    private fun subtitleLayout(text: String, width: Int, room: Float, r: Float): StaticLayout {
-        fun builder() = StaticLayout.Builder.obtain(text, 0, text.length, subtitlePaint, width).setAlignment(Layout.Alignment.ALIGN_CENTER)
-        var size = when {
-            text.length > 30 -> 0.088f
-            text.length > 18 -> 0.098f
-            else -> 0.110f
-        } * resources.configuration.fontScale.coerceIn(1f, SUBTITLE_LARGEST) // the text size that is set on the watch
+    /** Words between the face and the button: long ones get smaller, and what still does not fit ends with "…". [usual] is the size, in parts of [r]. */
+    private fun fit(text: String, paint: TextPaint, width: Int, room: Float, r: Float, usual: Float, breaks: Int): StaticLayout {
+        fun builder() = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+            .setAlignment(Layout.Alignment.ALIGN_CENTER).setBreakStrategy(breaks)
+        var size = usual * resources.configuration.fontScale.coerceIn(1f, SUBTITLE_LARGEST) // the text size that is set on the watch
         while (true) {
-            subtitlePaint.textSize = r * size
+            paint.textSize = r * size
             val whole = builder().build()
             if (whole.height <= room) return whole
             if (size <= SUBTITLE_SMALLEST) {
@@ -344,6 +329,53 @@ class WatchOverlayView @JvmOverloads constructor(
             }
             size = (size - 0.005f).coerceAtLeast(SUBTITLE_SMALLEST)
         }
+    }
+
+    private fun drawSubtitle(canvas: Canvas, w: Float, h: Float, r: Float, text: String) {
+        scrimPaint.shader = LinearGradient(
+            0f, h * 0.58f, 0f, h,
+            intArrayOf(Color.TRANSPARENT, Color.argb(192, 0, 0, 0)),
+            null,
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRect(0f, h * 0.58f, w, h, scrimPaint)
+        scrimPaint.shader = null
+
+        val width = (w * 0.78f).toInt().coerceAtLeast(80)
+        val usual = when {
+            text.length > 30 -> 0.088f
+            text.length > 18 -> 0.098f
+            else -> 0.110f
+        }
+        val layout = fit(text, subtitlePaint, width, h * (SUBTITLE_BOTTOM - SUBTITLE_TOP), r, usual, Layout.BREAK_STRATEGY_SIMPLE)
+        canvas.save()
+        canvas.translate((w - width) * 0.5f, h * SUBTITLE_BOTTOM - layout.height)
+        layout.draw(canvas)
+        canvas.restore()
+    }
+
+    /** In a box as wide as its longest line, so that nobody takes it for something she says. */
+    private fun drawMessage(canvas: Canvas, w: Float, h: Float, cx: Float, r: Float, text: String) {
+        val width = (w * 0.74f).toInt().coerceAtLeast(80)
+        val above = r * 0.032f
+        val usual = when {
+            text.length > 30 -> 0.088f
+            text.length > 18 -> 0.094f
+            else -> 0.100f
+        }
+        messagePaint.color = WatchConsoleTheme.boxText(buttonColors)
+        val layout = fit(text, messagePaint, width, h * (MESSAGE_BOTTOM - SUBTITLE_TOP) - above * 2f, r, usual, Layout.BREAK_STRATEGY_BALANCED)
+        val half = (0 until layout.lineCount).maxOf { layout.getLineWidth(it) } * 0.5f + r * 0.08f
+        val top = h * MESSAGE_BOTTOM - layout.height - above * 2f
+        rect.set(cx - half, top, cx + half, h * MESSAGE_BOTTOM)
+        val corner = min(rect.height() * 0.5f, r * 0.1f)
+        fillPaint.color = WatchConsoleTheme.boxColor(buttonColors)
+        canvas.drawRoundRect(rect, corner, corner, fillPaint)
+
+        canvas.save()
+        canvas.translate(cx - width * 0.5f, top + above)
+        layout.draw(canvas)
+        canvas.restore()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -410,32 +442,20 @@ class WatchOverlayView @JvmOverloads constructor(
         canvas.drawText(timeFmt.format(now), cx, clockBaselineY, clockPaint)
 
         // 4.5 Transient sensor badge (only shown briefly when character references HR / steps / battery!)
-        if (telemetryBadge.isNotBlank()) drawBadge(canvas, w, h, cx, r, themeAccent)
+        if (telemetryBadge.isNotBlank()) drawBadge(canvas, w, h, cx, r)
 
-        // 5. Bottom live subtitle overlay (or connection prompt when unpaired / replaced)
-        val displaySubtitle = when {
-            subtitle.isNotBlank() -> subtitle
-            botStatus == BotStatus.OFFLINE && connectionPrompt == ConnectionPrompt.NEEDS_PAIRING -> context.getString(R.string.not_connected_yet)
-            botStatus == BotStatus.OFFLINE && connectionPrompt == ConnectionPrompt.REPLACED -> context.getString(R.string.replaced_by_another)
+        // 5. A message, or what she says
+        val message = when {
+            words.message.isNotBlank() -> words.message
+            words.subtitle.isNotBlank() || botStatus != BotStatus.OFFLINE -> ""
+            connectionPrompt == ConnectionPrompt.NEEDS_PAIRING -> context.getString(R.string.not_connected_yet)
+            connectionPrompt == ConnectionPrompt.REPLACED -> context.getString(R.string.replaced_by_another)
             else -> ""
         }
-        if (displaySubtitle.isNotBlank()) {
-            scrimPaint.shader = LinearGradient(
-                0f, h * 0.58f, 0f, h,
-                intArrayOf(Color.TRANSPARENT, Color.argb(192, 0, 0, 0)),
-                null,
-                Shader.TileMode.CLAMP,
-            )
-            canvas.drawRect(0f, h * 0.58f, w, h, scrimPaint)
-            scrimPaint.shader = null
-
-            val maxTextWidth = (w * 0.78f).toInt().coerceAtLeast(80)
-            val layout = subtitleLayout(displaySubtitle, maxTextWidth, h * (SUBTITLE_BOTTOM - SUBTITLE_TOP), r)
-
-            canvas.save()
-            canvas.translate((w - maxTextWidth) * 0.5f, h * SUBTITLE_BOTTOM - layout.height)
-            layout.draw(canvas)
-            canvas.restore()
+        if (message.isNotBlank()) {
+            drawMessage(canvas, w, h, cx, r, message)
+        } else if (words.subtitle.isNotBlank()) {
+            drawSubtitle(canvas, w, h, r, words.subtitle)
         }
 
         // 6. The button to talk
@@ -454,6 +474,7 @@ class WatchOverlayView @JvmOverloads constructor(
         // In parts of the height. The button begins at 0.805, the mark for a muted watch on it at 0.780.
         const val SUBTITLE_TOP = 0.54f
         const val SUBTITLE_BOTTOM = 0.78f
+        const val MESSAGE_BOTTOM = 0.76f
         const val SUBTITLE_LARGEST = 1.3f // times the usual size
         const val SUBTITLE_SMALLEST = 0.074f // in parts of half the width, like the other sizes
     }

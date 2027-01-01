@@ -116,14 +116,16 @@ export const NetworkSettings = {
       if (typedTok && !(await mayReplaceKey())) return;
       busy.value = "sync";
       syncNote.value = null;
+      const remoteUrl = String(form.watchbot_public_url || "").trim();
       if (typedTok) {
-        const savedTok = await attempt(() => api("/api/config", { watchbot_access_token: typedTok }));
+        const patch = { watchbot_access_token: typedTok };
+        if (remoteUrl) patch.watchbot_public_url = remoteUrl; // both or neither: with a wrong address the watch would not hear of the new key
+        const savedTok = await attempt(() => api("/api/config", patch));
         if (!savedTok) { busy.value = ""; return; }
         store.config = savedTok;
-        settled("network", { watchbot_access_token: sent.watchbot_access_token });
+        settled("network", remoteUrl ? sent : { watchbot_access_token: sent.watchbot_access_token });
         toast(W.saved); // whatever becomes of the watch
       }
-      const remoteUrl = String(form.watchbot_public_url || "").trim();
       try {
         const res = await api("/api/remote/push-watch", { remote_url: remoteUrl });
         if (!res.ok) throw new Error(res.error || L.noAnswer);
@@ -184,7 +186,7 @@ export const NetworkSettings = {
                 <label class="grow" for="net-token">{{ W.token }}<span class="sub">{{ hasToken ? W.tokenSet : W.tokenUnset }}</span></label>
                 <input id="net-token" type="password" autocomplete="off" :placeholder="hasToken ? W.tokenHintSet : W.tokenHintUnset" v-model="form.watchbot_access_token" />
                 <button type="button" class="btn soft" :disabled="!!busy" @click="generateToken">{{ busy === 'gen' ? W.generating : W.generate }}</button>
-                <button v-if="hasToken" type="button" class="btn danger" :disabled="!!busy" @click="clearToken">{{ L.word.clear }}</button>
+                <button v-if="hasToken && !store.inContainer" type="button" class="btn danger" :disabled="!!busy" @click="clearToken">{{ L.word.clear }}</button>
               </div>
 
               <div class="row actions">

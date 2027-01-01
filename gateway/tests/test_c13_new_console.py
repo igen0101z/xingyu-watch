@@ -352,6 +352,9 @@ def test_local_cpu_voice_detection_and_voices_r5_scoping(monkeypatch: pytest.Mon
         client.post("/api/model-profiles", json={"id": "one-server", "name": "x", "voice_pipeline": "openai_audio", "voice_base_url": here, "voice_tts_api_key": "tts-only"})
         assert heard(model_profile_id="one-server") == ["Bearer tts-only"]
         assert heard(model_profile_id="one-server", base_url=here) == ["Bearer tts-only"]
+        # 7) Listening and speaking at two computers: the voices are those of the second, which does not get the key of the first
+        client.post("/api/model-profiles", json={"id": "two-servers", "name": "y", "voice_pipeline": "openai_audio", "voice_base_url": "http://10.0.0.50:9999/v1", "voice_api_key": "away-secret", "voice_tts_base_url": here})
+        assert heard(model_profile_id="two-servers") == [None]
     finally:
         srv.shutdown()
         srv.server_close()

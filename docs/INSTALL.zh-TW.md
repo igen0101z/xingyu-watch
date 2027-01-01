@@ -40,15 +40,15 @@ bash deploy/install-lxc.sh
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
-cd xingyu-watch\gateway
-powershell -ExecutionPolicy Bypass -File .\run.ps1
+cd xingyu-watch
+.\start-windows.bat
 ```
 
-在同一台電腦開啟 `http://localhost:18765`。要讓手錶和其他裝置連線，請到「設定 → 手錶與外網」產生存取金鑰。
+準備好之後，瀏覽器會自動開啟控制台。之後要啟動時，按兩下 `xingyu-watch` 資料夾裡的 `start-windows.bat`。要讓手錶和其他裝置連線，請到「設定 → 手錶與外網」產生存取金鑰。
 
 - 第一次啟動時，Windows 防火牆會詢問是否允許 Python 連線。要讓手錶或其他裝置連線，請選擇「允許」。
 - 使用時請保持視窗開啟，關閉後 Gateway 就會停止。
-- 不需要顯示卡的語音（`voice-cpu`）目前沒有 Windows 的安裝程式。要使用時，請改用 Docker。
+- 需要不用顯示卡的語音時，請[加裝 `voice-cpu`](#語音)，它會跟著 Gateway 一起啟動和停止。
 
 ## 角色和模型
 
@@ -72,13 +72,15 @@ powershell -ExecutionPolicy Bypass -File .\run.ps1
 
 vLLM-Omni 和 SGLang-Omni 的每個伺服器只執行一個模型，填寫它執行的那一個即可。聲線需要其他模型的角色，會改用這個模型的聲音。
 
-**加裝 `voice-cpu`**：在 `xingyu-watch` 資料夾執行。第一次會下載約 572 MB 的模型和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
+**加裝 `voice-cpu`**：依 Gateway 的安裝方式，在 `xingyu-watch` 資料夾執行對應的指令。會下載約 572 MB 的模型和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
 
-```bash
-docker compose --profile voice-cpu up -d
-```
+| 安裝方式 | 指令 |
+|---|---|
+| Docker | `docker compose --profile voice-cpu up -d`。容器啟動後才會下載模型，進度用 `docker compose logs -f voice-cpu` 查看 |
+| Windows | `powershell -ExecutionPolicy Bypass -File .\voice-cpu\install.ps1`，完成後關閉 Gateway 再重新啟動。電腦沒有 Microsoft Visual C++ 可轉散發套件（約 19 MB）時會一併安裝，Windows 會詢問是否允許 |
+| Debian、Ubuntu | `cd voice-cpu`，再以 root 執行 `./install.sh` |
 
-再到「設定 → 語音」選擇「Gateway 主機（CPU）」，點選「設為主要語音」並儲存。不使用 Docker 時，請見 [`voice-cpu`](../voice-cpu/README.zh-TW.md)。
+再到「設定 → 語音」選擇「Gateway 主機（CPU）」，點選「設為主要語音」並儲存。其他選項和移除的方式見 [`voice-cpu`](../voice-cpu/README.zh-TW.md)。
 
 > 瀏覽器只允許在 HTTPS 或 `localhost` 使用麥克風。要從其他裝置用語音聊天，請先設定 HTTPS，或使用手錶。
 
@@ -156,8 +158,10 @@ adb -s <手錶 IP:連線埠號> install -r app/build/outputs/apk/debug/app-debug
 |---|---|
 | Docker | `git pull`，再執行 `docker compose up -d --build`（有加裝 `voice-cpu` 時，在 `up` 前面加上 `--profile voice-cpu`） |
 | Debian、Ubuntu | `git pull`，再執行 `bash gateway/deploy/install-lxc.sh`（有加裝 `voice-cpu` 時，再執行 `systemctl restart watchbot-voice-cpu`） |
-| Windows | 關閉 Gateway，執行 `git pull`，再執行 `powershell -ExecutionPolicy Bypass -File .\gateway\run.ps1` |
+| Windows | 關閉 Gateway，執行 `git pull`，再用 `start-windows.bat` 啟動（`voice-cpu` 會一起更新） |
 | 手錶 | 下載新的 `xingyu-watch.apk`，照[手錶](#手錶)的第 3 步重新安裝。不用和控制台重新配對。自己編譯的請重新編譯並安裝 |
+
+在 Debian 或 Ubuntu 用 0.9.0 以前（含）的版本加裝 `voice-cpu` 的，請再執行一次[語音](#語音)的安裝指令，選擇和之前一樣的項目，會補上一個小模型（0.6 MB），雜音較不會被當成說話。Docker 會自動下載。
 
 ## Meta Muse（Beta）
 

@@ -117,3 +117,24 @@ def test_long_names_stay_on_the_screen(server, open_page, name) -> None:
         assert page.evaluate(beside) == [], where
         cut = page.evaluate("() => [...document.querySelectorAll('.main select, .main .row > .grow')].filter((e) => e.getBoundingClientRect().width && e.scrollWidth > e.clientWidth + 1).map((e) => e.id || e.ariaLabel || e.textContent)")
         assert cut == [], where
+
+
+@pytest.mark.parametrize("language, words", [("zh-TW", "重建搜尋索引"), ("en", "Rebuild search index")])
+def test_two_buttons_leave_the_text_beside_them_its_room(server, open_page, language, words) -> None:
+    """In English the text was 4 px wide and 1,243 px high on a small phone. Wider screens stay as they were."""
+    server.api("/api/config", {"ui_language": language, "memory_embedding_provider": "openai_compat", "memory_embedding_model": "embedder"})
+    page = open_page(server, "memory", "phone")
+    page.locator(".pick.is-last").tap()
+    row = page.locator(".row").filter(has=page.get_by_role("button", name=words))
+    places = "(r) => [r, ...r.children].map((e) => { const b = e.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom].map(Math.round); })"
+    for width in (360, 390, 900, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        row.scroll_into_view_if_needed()
+        whole, text, *buttons = row.evaluate(places)
+        assert len(buttons) == 2 and buttons[0][1] == buttons[1][1] and buttons[0][2] < buttons[1][0], width
+        if width < 760:
+            assert (text[0], text[2]) == (whole[0], whole[2]) and text[3] < buttons[0][1], width
+            assert buttons[1][2] == whole[2] and whole[3] - whole[1] < 150, width
+        else:
+            assert abs(buttons[0][0] - text[2] - 16) <= 1 and text[1] < buttons[0][3] and buttons[0][1] < text[3], width
+        assert page.evaluate("document.documentElement.scrollWidth") == width

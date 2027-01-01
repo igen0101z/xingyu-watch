@@ -18,6 +18,8 @@
 </table>
 </div>
 
+<p align="center"><b><a href="https://igen0101z.github.io/xingyu-watch/">Try the demo</a></b><br><sub>Nothing to install. The conversations are scripted.</sub></p>
+
 ## No watch? Chat in the browser
 
 The same characters and the same memories, on a computer, tablet or phone.
@@ -77,8 +79,8 @@ You need a computer, NAS or small server, and a chat model (an API key for a clo
 
 | Where it runs | Recommended |
 |---|---|
-| A NAS, a small server or a Mac, or if you want speech without a graphics card | Docker, as shown below |
-| A Windows PC, for text chat or cloud speech | The [Windows installer](docs/INSTALL.md#windows), which needs neither Docker nor Python |
+| A NAS, a small server or a Mac | Docker, as shown below |
+| A Windows PC | The [Windows installer](docs/INSTALL.md#windows), which needs neither Docker nor Python |
 | Debian or Ubuntu | Docker, or [a system service](docs/INSTALL.md#debian-ubuntu) |
 
 ```bash

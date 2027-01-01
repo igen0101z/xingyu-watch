@@ -1,6 +1,7 @@
 // Browser-side audio conversion (24 kHz mono 16-bit WAV, max 12 s) and binary audio API helpers for voices.
 import { refused } from "./api.js";
 import { L } from "./lang/index.js";
+import { OURS } from "./ours.js";
 import { store } from "./store.js";
 
 export const REF_SAMPLE_RATE = 24000;
@@ -66,7 +67,7 @@ export async function convertFileTo24kMonoWav(file) {
 async function rawFetch(url, options) {
   let res;
   try {
-    res = await fetch(url, options);
+    res = await fetch(url, { ...options, headers: { ...OURS, ...options.headers } });
   } catch (_) {
     throw new Error(L.noAnswer);
   }

@@ -42,7 +42,7 @@ body:
     attributes:
       label: Version / 版本
       description: The release, or the result of `git log -1 --format=%h` in the `xingyu-watch` folder. / Release 的版本，或在 `xingyu-watch` 資料夾執行 `git log -1 --format=%h` 的結果。
-      placeholder: 0.9.0
+      placeholder: 0.9.1
     validations:
       required: true
   - type: input

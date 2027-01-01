@@ -2,6 +2,7 @@
 import { ICONS } from "./console/components/icons.js";
 import { L } from "./console/lang/index.js";
 import { hueOf, setAccent, setTheme } from "./console/look.js"; // dark or light, and the colour of the active character
+import { OURS } from "./console/ours.js";
 import { ROLE_DEFAULTS, createPortrait, ensureAnchors } from "./portrait.js";
 import { createRigList, nameSeeThrough } from "./rig-list.js";
 import { drawWatch } from "./watch-preview.js";
@@ -246,7 +247,7 @@ const T = L.rig;
     asking = false;
     if (!yes) return;
     setStatus(T.reading);
-    const res = await fetch(`/api/rigs/${encodeURIComponent(id)}/import`, { method: "POST", body: fd }).catch(() => null);
+    const res = await fetch(`/api/rigs/${encodeURIComponent(id)}/import`, { method: "POST", headers: OURS, body: fd }).catch(() => null);
     const data = (await res?.json().catch(() => null)) || {};
     if (id !== currentAvatarId) return void drawings.refresh(); // another one was chosen in the meantime
     if (!res?.ok || !data.ok) {
@@ -272,7 +273,7 @@ const T = L.rig;
       return false;
     }
     const body = JSON.stringify(parts());
-    const res = await fetch(`/api/rigs/${encodeURIComponent(currentAvatarId)}`, { method: "POST", headers: { "Content-Type": "application/json" }, body }).catch(() => null);
+    const res = await fetch(`/api/rigs/${encodeURIComponent(currentAvatarId)}`, { method: "POST", headers: { ...OURS, "Content-Type": "application/json" }, body }).catch(() => null);
     const data = await res?.json().catch(() => null);
     if (!res?.ok || !data) {
       showToast((typeof data?.detail === "string" && data.detail) || T.saveFailed, true);

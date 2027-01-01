@@ -28,6 +28,12 @@ const isThisMachine = (url) => /^(127\.\d+\.\d+\.\d+|localhost|::1)$/.test(hostO
 const DOCKER_HOST = "host.docker.internal";
 export const beside = (url) => (store.inContainer ? url.replace("127.0.0.1", DOCKER_HOST) : url);
 export const placeOf = (url) => (isThisMachine(url) ? (store.inContainer ? "container" : "here") : hostOf((url || "").trim()) === DOCKER_HOST ? "docker" : "away");
+// What the hint below the address of a local service is about. An oMLX without an address is the shared one, which is not on that page,
+// so there it only says when the address cannot work.
+export function hintPlace(id, url) {
+  const place = placeOf(url || (id === "omlx" && store.config?.omlx_base_url) || "");
+  return id !== "omlx" || place === "container" ? place : "";
+}
 // Where a watch finds the Gateway. The address this page was opened with is known to work from somewhere else, and in Docker it is the only
 // one: the Gateway sees only the addresses of the container. Others are not told a name, because a watch cannot look up most of them.
 export function watchUrls(own, { protocol, hostname, port }) {

@@ -8,13 +8,14 @@ from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request, Response, WebSocket
 
-from .console_login import SESSION_PREFIX, session_value
+from .console_login import SESSION_PREFIX, Tickets, session_value
 from .lang import tr
 
 if TYPE_CHECKING:
     from .config import GatewaySettings
 
 AUTH_COOKIE_NAME = "watchbot_token"
+CONSOLE_HEADER = "x-xingyu-console"  # our own pages send it, see `cookie_is_enough`
 
 # Endpoints that must remain accessible before login so the web shell, login form, & watch pairing can work
 PUBLIC_EXACT_PATHS = frozenset(
@@ -40,6 +41,7 @@ class AuthResult:
     allowed: bool
     kind: Literal["none", "admin", "watch"] = "none"
     watch: dict[str, Any] | None = None
+    by_cookie: bool = False  # nothing but the cookie says so. Without `allowed`: it is right, but not enough, see `cookie_is_enough`
 
 
 def generate_access_token() -> str:
@@ -215,13 +217,34 @@ def other_websites_allowed(settings: GatewaySettings) -> list[str]:
     return [o for o in (part.strip() for part in (settings.watchbot_cors_origins or "").split(",")) if o and o != "*"]
 
 
+def is_from_allowed_website(conn: Request | WebSocket, allowed: Sequence[str]) -> bool:
+    origin = (conn.headers.get("origin") or "").strip().lower()
+    return bool(origin) and origin in (a.rstrip("/").lower() for a in allowed)
+
+
+def cookie_is_enough(conn: Request | WebSocket, tickets: Tickets, allowed: Sequence[str]) -> bool:
+    """For those who get in with the cookie alone. Browsers do not tell ports apart: the cookie goes along with whatever a page of
+    another program on the same host asks for, and it could read along and control everything (C-49). `Origin` is no help,
+    because some proxies change the Host or drop its port. But only our own pages can add a header of their own (the others
+    would need permission, see `CORSMiddleware`), and with that they get a ticket for a connection, which has no such header.
+
+    What only reads needs none: the browser does not show the answer to other pages, and pictures cannot have one. `refresh` is
+    more than reading: another service is asked every time, in the name of the owner."""
+    if is_from_allowed_website(conn, allowed):
+        return True
+    if isinstance(conn, Request):
+        only_reads = conn.method in ("GET", "HEAD", "OPTIONS") and conn.query_params.get("refresh", "0") == "0"
+        return only_reads or CONSOLE_HEADER in conn.headers
+    return tickets.take(conn.query_params.get("ticket") or "", conn.cookies.get(AUTH_COOKIE_NAME) or "")
+
+
 def is_from_another_website(conn: Request | WebSocket, allowed: Sequence[str] = ()) -> bool:
     """Any website that is open in a browser on this computer can send requests here, and open a WebSocket and read along.
     The browser says which page is asking. Programs that are not a browser say nothing (C-48)."""
     origin = (conn.headers.get("origin") or "").strip().lower()
     if not origin:
         return (conn.headers.get("sec-fetch-site") or "").strip().lower() in ("cross-site", "same-site")
-    if origin in (a.rstrip("/").lower() for a in allowed):
+    if is_from_allowed_website(conn, allowed):
         return False
     return origin.partition("://")[2] != (conn.headers.get("host") or "").strip().lower()  # "null" is nobody's address
 
@@ -264,11 +287,14 @@ def authorize_connection(
     provided = (provided_token or "").strip()
     watch_scope = is_watch_ws or is_watch_allowed_http(method, path)
 
-    if expected and provided.startswith(SESSION_PREFIX) and _same_token(provided, session_value(expected, password_hash, since)):
+    # A program of the owner's own that runs in a browser. It has the key, so what the browser brings along as a cookie does not matter.
+    if expected and isinstance(conn, WebSocket) and _is_from_a_cookie(conn) and is_authorized(expected, conn.query_params.get("token") or ""):
         return AuthResult(allowed=True, kind="admin")
+    if expected and provided.startswith(SESSION_PREFIX) and _same_token(provided, session_value(expected, password_hash, since)):
+        return AuthResult(allowed=True, kind="admin", by_cookie=_is_from_a_cookie(conn))
     # Browsers used to keep the key itself. Once everybody had to sign in again, that is worth nothing either.
     if expected and provided and _same_token(provided, expected) and not ((password_hash or since) and _is_from_a_cookie(conn)):
-        return AuthResult(allowed=True, kind="admin")
+        return AuthResult(allowed=True, kind="admin", by_cookie=_is_from_a_cookie(conn))
 
     # Paired watch tokens (`wbw_...`) are strictly scoped to `/ws/watch` and `GET /api/rigs/...`
     # and never gain admin access via loopback fallback.
@@ -328,6 +354,13 @@ def _split_authority_host_port(authority: str) -> tuple[str, bool]:
     return auth, False
 
 
+def watch_would_use(ws_url: str) -> bool:
+    """Whether the watch connects to this address as it stands. Outside the home network it never goes without encryption and
+    makes wss out of ws (`GatewayClient.normalizeWsUrl`), where nobody answers then."""
+    scheme, _, rest = ws_url.partition("://")
+    return scheme != "ws" or is_lan_host(_split_authority_host_port(rest.split("/", 1)[0])[0])
+
+
 def normalize_watch_ws_url(raw: str, *, default_lan_port: int = DEFAULT_WATCH_LAN_PORT) -> str:
     """Normalize a user-entered IP/domain/HTTP(S)/WS(S) string into a Watch WebSocket URL."""
     cleaned = (raw or "").strip()
@@ -344,7 +377,10 @@ def normalize_watch_ws_url(raw: str, *, default_lan_port: int = DEFAULT_WATCH_LA
                 cleaned = "ws://" + cleaned
         else:
             cleaned = "wss://" + cleaned
-    parsed = urlparse(cleaned)
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:  # for example an IPv6 address without its last bracket
+        return ""
     scheme = parsed.scheme.lower()
     if scheme == "https":
         ws_scheme = "wss"

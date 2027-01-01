@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass, replace
 import hashlib
+import json
 import hmac
 import logging
 from pathlib import Path
@@ -23,6 +24,7 @@ from .storage import (
     StoreUnavailableError,
     atomic_write_json,
     backup_corrupt_file,
+    read_patiently,
     sanitize_error_message,
 )
 
@@ -168,12 +170,11 @@ class WatchPairingManager:
 
     def _load(self) -> None:
         path = self.file_path
-        if not path.exists():
+        content = read_patiently(path)  # one that cannot be read is not damaged: the next save would write over it
+        if content is None:
             return
         try:
-            import json
-
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(content.decode("utf-8"))
             if not isinstance(raw, dict) or not isinstance(raw.get("watches"), list):
                 raise ValueError(tr("watches.json 格式錯誤（缺少 watches 清單）"))
             loaded: dict[str, PairedWatch] = {}

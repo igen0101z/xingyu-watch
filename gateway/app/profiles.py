@@ -34,7 +34,7 @@ from .language_rules import (
     without_master,
 )
 from .languages import SPOKEN, LanguageMode, Speech
-from .storage import InFile, NotSavedError, atomic_write_bytes, backup_corrupt_file, load_json_safe
+from .storage import InFile, NotSavedError, atomic_write_bytes, backup_corrupt_file, is_there, load_json_safe
 
 TTSMode = Literal["voice_design", "voice_clone", "preset"]
 PurrStyle = Literal["heartbeat", "cat"]
@@ -714,7 +714,7 @@ class ProfileManager(InFile):
         self._as_in_file()
 
     def _load(self) -> None:
-        if not PROFILES_PATH.exists():
+        if not is_there(PROFILES_PATH):
             self._save()
             return
         raw, was_corrupt = load_json_safe(PROFILES_PATH, kind=dict)

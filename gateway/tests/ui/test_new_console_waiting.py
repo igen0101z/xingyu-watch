@@ -46,6 +46,44 @@ def test_a_command_that_clears_the_conversation_asks_first(server, ai, open_page
     assert server.api("/api/history?profile_id=qianwen")["messages"] == []
 
 
+def test_a_command_is_taken_from_the_text_of_its_own_character(server, open_page) -> None:
+    """Somebody changes the character while the page is still asking."""
+    page = open_page(server, "chat")
+    field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
+
+    def change(who: str, to: str) -> None:
+        server.api(f"/api/profiles/{who}/activate", {})
+        expect(name).to_have_text(to)
+
+    change("gemini", "哈基米")
+    field.fill("/clear")
+    change("qianwen", "千問")
+    field.fill("/clear")
+    field.press("Enter")
+    expect(page.get_by_role("dialog")).to_be_visible()
+    change("gemini", "哈基米")
+    page.get_by_role("dialog").get_by_role("button", name="清空", exact=True).click()
+    page.wait_for_timeout(300)
+    expect(field).to_have_value("/clear")
+    change("qianwen", "千問")
+    expect(field).to_have_value("")
+
+
+def test_a_command_takes_only_itself_from_the_field(server, open_page) -> None:
+    page = open_page(server, "chat")
+    waiting: list = []
+    page.route("**/api/history/clear*", waiting.append)
+    field = page.get_by_role("textbox", name="輸入訊息")
+    field.fill("/clear")
+    field.press("Enter")
+    page.get_by_role("dialog").get_by_role("button", name="清空", exact=True).click()
+    field.fill("早安")  # before the Gateway has answered
+    waiting[0].continue_()
+    expect(page.locator(".toasts p")).to_have_text("已清空對話")
+    page.wait_for_timeout(200)
+    expect(field).to_have_value("早安")
+
+
 def test_pressing_send_twice_does_not_begin_a_recording(server, ai, open_page) -> None:
     page = open_page(server, "chat")
     page.get_by_role("textbox", name="輸入訊息").fill("你好")

@@ -212,7 +212,12 @@ def build_profiles_router(ctx: AppContext) -> APIRouter:
             if ctx.profile_mgr.get(profile_id) is None:  # deleted while this was waiting
                 raise HTTPException(status_code=404, detail=tr("找不到此角色，可能已被刪除"))
             ended = profile_id != ctx.profile_mgr.active_id and await ctx.stop_turns(for_good=True)
-            ctx.profile_mgr.activate(profile_id)
+            try:
+                ctx.profile_mgr.activate(profile_id)
+            except OSError:
+                if ended:
+                    await ctx.broadcast_idle()
+                raise
         pub = await ctx.broadcast_profile_change()
         if ended:
             await ctx.broadcast_idle()
