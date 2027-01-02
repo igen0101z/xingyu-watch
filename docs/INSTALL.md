@@ -6,6 +6,7 @@
 - [Without Docker](#without-docker)
 - [Character and model](#character-and-model)
 - [Speech](#speech)
+- [Web search](#web-search)
 - [Watch](#watch)
 - [Access key and security](#access-key-and-security)
 - [Updating](#updating)
@@ -26,7 +27,7 @@ On the first start, the logs show an access key. Open `http://<host IP>:18765` a
 
 ### Debian, Ubuntu
 
-Run as root. This installs a service that starts with the system, and shows the access key. If the system’s Python is older than 3.11 (as on Ubuntu 22.04), a newer one is downloaded into this folder only.
+Run as root. This installs a service that starts with the system, and shows the access key. Python is downloaded into this folder (about 50 MB). The one of the system stays as it is.
 
 ```bash
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -36,7 +37,7 @@ bash deploy/install-lxc.sh
 
 ### Windows
 
-Requires [Git](https://git-scm.com/downloads/win). If the computer doesn’t have Python 3.11 or later, it is downloaded automatically into this folder only.
+Requires [Git](https://git-scm.com/downloads/win). Python is downloaded automatically into this folder (about 40 MB). One that is already on the computer stays as it is.
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -72,7 +73,7 @@ You can chat by text without it. Gemini Live does not need a separate speech ser
 
 A vLLM-Omni or SGLang-Omni server runs one model. Enter only the one it runs. Characters whose voice needs another model use that one instead.
 
-**Adding `voice-cpu`**: run the command for the way you installed the Gateway, in the `xingyu-watch` folder. It downloads about 572 MB of models and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
+**Adding `voice-cpu`**: run the command for the way you installed the Gateway, in the `xingyu-watch` folder. It downloads about 572 MB of models (about 900 MB on ARM) and 160 MB of packages. The SenseVoice model is not under an open-source license, and eSpeak NG is under GPL-3.0. See [`NOTICE`](../voice-cpu/NOTICE).
 
 | Installed with | Command |
 |---|---|
@@ -83,6 +84,27 @@ A vLLM-Omni or SGLang-Omni server runs one model. Enter only the one it runs. Ch
 Then go to **Settings → Speech**, choose **The Gateway’s host (CPU)**, select **Use as main service** and save. For other options and how to remove it, see [`voice-cpu`](../voice-cpu/README.md).
 
 > Browsers only allow the microphone over HTTPS or on `localhost`. To talk from another device, set up HTTPS first, or use the watch.
+
+## Web search
+
+Gemini, Claude, DeepSeek and Grok can search by themselves. For other models, choose a service in **Settings → Web search**. All models share it, and each model can search with it, with its own search, or not at all.
+
+| Service | What you need |
+|---|---|
+| [Tavily](https://www.tavily.com) | A cloud service with a free plan. Get an API key at [app.tavily.com](https://app.tavily.com) |
+| [SearXNG](https://github.com/searxng/searxng) | Your own server, without an API key. If the Gateway runs in Docker, you can add one as shown below. To use one you already have, enter its address and add `json` to `search.formats` in its `settings.yml` |
+
+Models from OpenAI, OpenRouter and other compatible services are set to **Off** by default. To let them search, change this under **How each model searches** on the same page.
+
+**Adding SearXNG when the Gateway runs in Docker**: run this in the `xingyu-watch` folder. It downloads about 104 MB from Docker Hub. SearXNG is a separate program under AGPL-3.0.
+
+```bash
+docker compose --profile searxng up -d
+```
+
+Then go to **Settings → Web search**, choose **SearXNG**, select **Detect** and save. If there is another address in the field, clear it first: **Detect** is only shown while it is empty. SearXNG is not open to your network: only the containers of this project can reach it.
+
+To remove it, run `docker compose --profile searxng rm -sf searxng` and choose another service or **None** in the console.
 
 ## Watch
 
@@ -152,14 +174,20 @@ Your own build is signed with a different key than the release. To switch betwee
 
 ## Updating
 
+When a newer version is available, the web console shows it under **Settings → About**. Updates are not installed automatically.
+
 Conversations, memories and settings are in `gateway/data/`. A key that you set yourself is in `.env`. Before you update, stop the Gateway and back up both.
 
 | Installed with | Run in the `xingyu-watch` folder |
 |---|---|
-| Docker | `git pull`, then `docker compose up -d --build` (with `voice-cpu`, add `--profile voice-cpu` before `up`) |
-| Debian, Ubuntu | `git pull`, then `bash gateway/deploy/install-lxc.sh` (with `voice-cpu`, also `systemctl restart watchbot-voice-cpu`) |
+| Docker | `git pull`, then `docker compose up -d --build` (before `up`, add `--profile voice-cpu` if you use `voice-cpu`, and `--profile searxng` if you use SearXNG) |
+| Debian, Ubuntu | As root: `git pull`, then `bash gateway/deploy/install-lxc.sh` (with `voice-cpu`, also `systemctl restart watchbot-voice-cpu`) |
 | Windows | Close the Gateway, run `git pull`, then start it again with `start-windows.bat` (this also updates `voice-cpu`) |
 | Watch | Download the new `xingyu-watch.apk` and install it again as in step 3 of [Watch](#watch). You do not need to pair it with the console again. If you built the app yourself, build and install it again instead |
+
+SearXNG is updated separately: run `docker compose --profile searxng pull searxng`, then `docker compose --profile searxng up -d`. Also do this if searches stop returning results.
+
+Without Docker, updating from version 0.9.1 or earlier also brings a new Python. Windows Firewall then asks again: choose **Allow**. Packages that you installed in `gateway/.venv` yourself have to be installed again. If the Gateway does not start after the update, check the network and update once more as in the table.
 
 If you added `voice-cpu` on Debian or Ubuntu with version 0.9.0 or earlier, run its install command under [Speech](#speech) once more and choose the same parts as before. It then also gets a small model (0.6 MB) that keeps noise from being taken for a word. Docker downloads it by itself.
 

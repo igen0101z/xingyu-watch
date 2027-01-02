@@ -7,7 +7,7 @@ from .test_new_console import pick
 
 expect = pytest.importorskip("playwright.sync_api", reason="Playwright is not installed", exc_type=ImportError).expect
 
-ENTRIES = ["角色", "記憶", "工具", "立繪工坊", "對話模型", "語音", "聲線", "手錶與外網", "語言與地區", "外觀"]
+ENTRIES = ["角色", "記憶", "工具", "立繪工坊", "對話模型", "網路搜尋", "語音", "聲線", "手錶與外網", "語言與地區", "外觀", "關於"]
 
 
 def test_the_settings_lead_to_everything_else(server, open_page) -> None:
@@ -35,7 +35,7 @@ def test_the_settings_lead_to_everything_else(server, open_page) -> None:
         page.locator(".back:visible").tap()
         expect(title).to_be_visible()
     page.go_back()  # the button of the phone does the same
-    expect(page.get_by_role("heading", name="外觀")).to_be_visible()
+    expect(page.get_by_role("heading", name="關於")).to_be_visible()
 
 
 @pytest.mark.parametrize("size", ["tablet", "desktop"])
@@ -111,7 +111,7 @@ def test_long_names_stay_on_the_screen(server, open_page, name) -> None:
     expect(page.get_by_role("dialog").get_by_role("heading", name=name)).to_be_visible()
     assert page.evaluate(beside) == []
     assert page.evaluate("(() => { const d = document.querySelector('dialog'); return d.scrollWidth <= d.clientWidth; })()")
-    for where in ("character/qianwen", "settings/language", "settings/voices/qianwen", "settings/model/qwen", "home"):
+    for where in ("character/qianwen", "settings/language", "settings/voices/qianwen", "settings/model/qwen", "settings/search", "home"):
         page.goto(f"{server.url}/#{where}")
         page.wait_for_timeout(300)
         assert page.evaluate(beside) == [], where

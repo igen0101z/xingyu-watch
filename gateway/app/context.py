@@ -43,6 +43,7 @@ from .protocol import WATCH_OUTPUT_SAMPLE_RATE
 from .rig_manager import NO_RIG, RigManager
 from .session_store import ChatMessage, SessionHub
 from .storage import StoreUnavailableError, all_or_nothing, what_failed
+from .updates import Updates
 from .usage_billing import BillingBalanceService
 from .voice_profiles import VoiceProfileManager
 from .voice_service import VoiceService, format_service_error
@@ -192,6 +193,7 @@ class AppContext:
         self.profile_mgr = ProfileManager()
         self.rig_mgr = RigManager()
         self.drawings = Drawings(self.rig_mgr, self.tell_drawings)
+        self.updates = Updates(self.config_mgr, self.tell_updates)
         known = None if self.profile_mgr.damaged else self.profile_mgr._profiles  # damaged: nobody can say who there was
         self.hub = SessionHub(initial_profile_id=self.profile_mgr.active_id, known=known)
         self.hub.on_unsaved = self.on_storage_corrupt
@@ -311,6 +313,8 @@ class AppContext:
         app.state.mcp_mgr = self.mcp_mgr
         app.state.billing_svc = self.billing_svc
         app.state.rig_mgr = self.rig_mgr
+        app.state.drawings = self.drawings
+        app.state.updates = self.updates
         app.state.memory_store = self.memory_store
         app.state.embedding_client = self.embedding_client
         app.state.affection_store = self.affection_store
@@ -394,6 +398,9 @@ class AppContext:
             except (KeyError, OSError) as exc:  # it cannot be read at the moment; that the download is over has to be said all the same
                 logger.warning("Nobody was told of the new drawing %s: %r", rid, exc)
         await self.hub.broadcast_monitors({"type": "drawings", "drawings": self.drawings.public()})
+
+    async def tell_updates(self) -> None:
+        await self.hub.broadcast_monitors({"type": "updates", "updates": self.updates.public()})
 
     async def announce_rig(self, avatar_id: str, watches: bool = True) -> None:
         rig = self.rigs_public()[avatar_id]
@@ -757,12 +764,14 @@ class AppContext:
                 ended = await s.end_turn(for_good=for_good) or ended
         return ended
 
-    async def stop_voices(self) -> None:
+    async def stop_voices(self, *, asking: VoiceWebSocketSession | None = None) -> None:
         """For the next question: speech is sent faster than it is spoken, so the last answer can be finished here and
-        still be heard at the watch or at the computer."""
+        still be heard at the watch or at the computer. `asking` hears what goes on anyway."""
         for s in list(self.sessions):
             if not isinstance(s, ApiTurn) and self.is_playing(s.ws):
                 await s.callbacks.on_clear_audio()
+                if s is not asking:
+                    await s.tell_the_watch_it_is_over()
 
     # ---------------- what belongs to one character ----------------
 
@@ -883,16 +892,22 @@ class AppContext:
         is_watch: bool = False,
     ) -> EngineCallbacks:
         async def _send_json(payload: dict[str, Any]) -> None:
-            if target_ws is not None:
-                await send_in_time(target_ws, payload, self.hub)
-            await self.hub.broadcast_monitors(payload, exclude=target_ws)
+            pages = self.hub.broadcast_monitors(payload, exclude=target_ws)
+            if target_ws is None:
+                await pages
+            else:  # at the same time: behind a slow watch, a late `clear_audio` would end the next answer at the pages
+                await asyncio.gather(send_in_time(target_ws, payload, self.hub), pages)
+
+        async def _play(ws: WebSocket, data: bytes) -> None:
+            if await send_in_time(ws, data, self.hub):
+                seconds = len(data) / (WATCH_OUTPUT_SAMPLE_RATE * 2)
+                self.playback_until[ws] = max(self.playback_until.get(ws, 0.0), time.monotonic()) + seconds
 
         async def _send_bytes(data: bytes) -> None:
-            if target_ws is not None and await send_in_time(target_ws, data, self.hub):
-                seconds = len(data) / (WATCH_OUTPUT_SAMPLE_RATE * 2)
-                self.playback_until[target_ws] = max(self.playback_until.get(target_ws, 0.0), time.monotonic()) + seconds
+            if target_ws is not None:
+                await _play(target_ws, data)
             if broadcast_audio_to_monitors:
-                await asyncio.gather(*(send_in_time(mws, data, self.hub) for mws in list(self.hub._monitors) if mws is not target_ws))
+                await asyncio.gather(*(_play(mws, data) for mws in list(self.hub._monitors) if mws is not target_ws))
 
         async def on_status(state: str) -> None:
             prof = self.profile_mgr.active_profile
@@ -951,8 +966,8 @@ class AppContext:
             await _send_json({"type": "audio_end", "remaining": round(max(0.0, left), 2)})
 
         async def on_clear_audio() -> None:
-            if target_ws is not None:
-                self.playback_until.pop(target_ws, None)
+            for ws in (target_ws, *self.hub._monitors):  # all the consoles are told
+                self.playback_until.pop(ws, None)
             await _send_json({"type": "clear_audio"})
 
         async def on_error(message: str) -> None:

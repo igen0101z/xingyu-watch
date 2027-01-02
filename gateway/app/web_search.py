@@ -1,15 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
+import math
+import os
 import re
 import time
-from typing import Any
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
 
+from .config import GatewaySettings
 from .lang import tr
 from .language_rules import before_the_rules
 from .storage import what_failed
@@ -20,8 +26,13 @@ _WHITESPACE_RE = re.compile(r"\s+")
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _MARKDOWN_LINK_RE = re.compile(r"\[([^\]]+)\]\((https?://[^)\s]+)\)")
 _BARE_URL_RE = re.compile(r"https?://\S+")
+_MARKDOWN_MARKS_RE = re.compile(r"^#+[ \t]+|^[ \t|:-]*-{3}[ \t|:-]*$|\|", re.MULTILINE)
 
+SEARXNG_IN_DOCKER = "http://searxng:8080"  # the service of docker-compose.yml
 VALID_TIME_RANGES = frozenset({"day", "week", "month", "year"})
+
+WHOLE_SEARCH_SEC = 20.0  # to connect, the certificate and the first word can take 16 of them
+MOST_BYTES = 4_000_000  # a search has ten or a few hundred thousand
 
 LOCAL_WEB_TOOLS: list[dict[str, Any]] = [
     {
@@ -120,34 +131,6 @@ def parse_web_search_args(raw_args: Any) -> tuple[str, str]:
     return query, time_range
 
 
-async def execute_searxng_tool_call(
-    base_url: str,
-    raw_args: Any,
-    *,
-    max_results: int = 5,
-    timeout: float = 8.0,
-    client: httpx.AsyncClient | None = None,
-) -> tuple[str, str]:
-    """Execute one `web_search` function call against SearXNG and return `(query, formatted_text)`."""
-    query, time_range = parse_web_search_args(raw_args)
-    if not query:
-        return "", "缺少搜尋關鍵字，請改用具體關鍵字或直接回覆。"
-    res = await searxng_search(
-        base_url,
-        query,
-        max_results=max_results,
-        time_range=time_range,
-        timeout=timeout,
-        client=client,
-    )
-    if res.get("ok"):
-        return query, format_search_results_for_llm(
-            query,
-            res.get("results") or [],
-            res.get("answers") or [],
-        )
-    return query, f"搜尋暫時失敗（{res.get('error') or '無法連線 SearXNG'}），請誠實簡短告知無法查詢即時資料。"
-
 LOCAL_WEB_SEARCH_HINT = (
     "【即時聯網查詢能力】你已內建即時網路搜尋工具（web_search）。"
     "當主人詢問天氣、氣溫、新聞、股價、賽事、即時資訊，或請你幫忙查詢／搜尋時，"
@@ -215,9 +198,9 @@ def format_search_results_for_llm(
     """Render compact, high-signal search context for local LLM consumption."""
     lines: list[str] = [f"搜尋關鍵字：{query}"]
     if answers:
-        clean_ans = [_clean_snippet(a, max_chars=240) for a in answers if (a or "").strip()]
+        clean_ans = [_clean_snippet(a, max_chars=240) for a in [a for a in answers if (a or "").strip()][:2]]
         if clean_ans:
-            lines.append("即時摘要：" + " / ".join(clean_ans[:2]))
+            lines.append("即時摘要：" + " / ".join(clean_ans))
 
     if not results:
         lines.append("（未找到相關網頁結果，請誠實告知目前查無確切資訊，不要編造數據。）")
@@ -238,6 +221,54 @@ def format_search_results_for_llm(
     return "\n".join(lines)
 
 
+async def _ask(http: httpx.AsyncClient, method: str, url: str, *, timeout: float, **sent: Any) -> tuple[httpx.Response, bytes]:
+    """The answer and what is in it. `timeout` is for each read, and never ends one that comes a little at a time: so the whole has
+    a limit too."""
+    content = bytearray()
+    try:
+        async with asyncio.timeout(WHOLE_SEARCH_SEC), http.stream(method, url, timeout=httpx.Timeout(timeout, connect=4.0), **sent) as resp:
+            async for piece in resp.aiter_bytes():
+                content += piece
+                if len(content) > MOST_BYTES:
+                    raise json.JSONDecodeError("Too long", "", 0)
+    except TimeoutError as exc:
+        raise httpx.ReadTimeout("") from exc  # as if nothing had come: the models are told the same
+    return resp, bytes(content)
+
+
+def _text(value: Any) -> str:
+    """One value of an answer, when it is a text. It is cut here, because cleaning a very long one holds up everybody. Half of an
+    emoji is left out: with it, nothing could be sent to the model."""
+    return str(value or "")[:2000].encode("utf-8", "ignore").decode() if isinstance(value, (str, int, float)) else ""
+
+
+def _score(row: dict[str, Any]) -> float:
+    try:
+        score = float(row.get("score") or 0.0)
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return score if math.isfinite(score) else 0.0
+
+
+def _domain(url: str) -> str:
+    try:
+        domain = urlparse(url).netloc.lower().removeprefix("www.")
+    except ValueError:
+        return ""
+    return domain if len(domain) <= 100 else "…" + domain[-99:]  # the end says whose it is
+
+
+def _without_sign_in(text: str) -> str:
+    """An address can have a name and a password in it, before the `@`."""
+    return re.sub(r"(?<=://)[^/\s]*@", "", text)
+
+
+def _why_for_the_model(exc: Exception) -> str:
+    """What the models were always told, but not the password of the address. With a `/` in it, the address is none, and the error
+    repeats the password as if it were the port."""
+    return "Invalid URL" if isinstance(exc, httpx.InvalidURL) else _without_sign_in(str(exc))
+
+
 async def searxng_search(
     base_url: str,
     query: str,
@@ -248,6 +279,8 @@ async def searxng_search(
     client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """Query a SearXNG instance via its JSON API and return normalized results."""
+    from .voice_service import explain_service_error  # it uses this module
+
     norm_base = normalize_searxng_url(base_url)
     clean_q = (query or "").strip()
     if not norm_base:
@@ -265,11 +298,13 @@ async def searxng_search(
     close_client = client is None
     http = client or httpx.AsyncClient(timeout=httpx.Timeout(timeout, connect=4.0))
     try:
-        resp = await http.get(
+        resp, content = await _ask(
+            http,
+            "GET",
             search_url,
             params=params,
             headers={"Accept": "application/json", "User-Agent": "WatchBot-Gateway/2.4"},
-            timeout=httpx.Timeout(timeout, connect=4.0),
+            timeout=timeout,
         )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
         if resp.status_code == 403:
@@ -283,18 +318,19 @@ async def searxng_search(
                 "answers": [],
             }
         resp.raise_for_status()
-        payload = resp.json()
+        payload = json.loads(content)
     except Exception as exc:
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        logger.warning("SearXNG query failed (%s): %s", search_url, what_failed(exc))
+        logger.warning("SearXNG query failed (%s): %s", re.sub(r"(?s)(?<=://).*@", "", search_url), what_failed(exc))
         return {
             "ok": False,
             "query": clean_q,
             "url": search_url,
             "latency_ms": latency_ms,
-            "error": str(exc),
+            "error": _why_for_the_model(exc),
             "results": [],
             "answers": [],
+            "for_page": explain_service_error(exc),
         }
     finally:
         if close_client:
@@ -308,56 +344,61 @@ async def searxng_search(
     answers: list[str] = []
     if isinstance(raw_answers, list):
         for ans in raw_answers:
-            if isinstance(ans, str) and ans.strip():
-                answers.append(ans.strip())
-            elif isinstance(ans, dict) and str(ans.get("answer") or "").strip():
-                answers.append(str(ans.get("answer")).strip())
+            if isinstance(ans, (str, dict)) and (said := _text(ans.get("answer") if isinstance(ans, dict) else ans).strip()):
+                answers.append(said)
 
     raw_infoboxes = payload.get("infoboxes") if isinstance(payload, dict) else []
     if isinstance(raw_infoboxes, list):
         for box in raw_infoboxes[:1]:
             if isinstance(box, dict):
-                bc = str(box.get("content") or "").strip()
+                bc = _text(box.get("content")).strip()
                 if bc:
                     answers.append(bc)
 
+    return _found(clean_q, search_url, latency_ms, raw_results, answers, max_results)
+
+
+def _how_many(max_results: int) -> int:
+    return max(1, min(int(max_results or 5), 10))
+
+
+def _found(
+    clean_q: str,
+    search_url: str,
+    latency_ms: float,
+    raw_results: list[Any],
+    answers: list[str],
+    max_results: int,
+    max_chars: int = 220,
+) -> dict[str, Any]:
     # Deduplicate by normalized URL / title and keep top-scoring results
-    sorted_raw = sorted(
-        [r for r in raw_results if isinstance(r, dict)],
-        key=lambda r: float(r.get("score") or 0.0),
-        reverse=True,
-    )
-    cap = max(1, min(int(max_results or 5), 10))
+    sorted_raw = sorted([r for r in raw_results if isinstance(r, dict)], key=_score, reverse=True)
+    cap = _how_many(max_results)
     items: list[dict[str, Any]] = []
     seen_urls: set[str] = set()
     engines_used: set[str] = set()
     for r in sorted_raw:
-        url = str(r.get("url") or "").strip()
-        title = _clean_snippet(str(r.get("title") or ""), max_chars=120)
-        snippet = _clean_snippet(str(r.get("content") or ""), max_chars=220)
-        if not title and not snippet:
-            continue
+        url = _text(r.get("url")).strip()
         url_key = url.rstrip("/").lower()
         if url_key and url_key in seen_urls:
             continue
+        title = _clean_snippet(_text(r.get("title")), max_chars=120)
+        snippet = _clean_snippet(_text(r.get("content")), max_chars=max_chars)
+        if not title and not snippet:
+            continue
         if url_key:
             seen_urls.add(url_key)
-        domain = urlparse(url).netloc.lower().removeprefix("www.") if url else ""
-        pub = str(r.get("publishedDate") or r.get("pubdate") or "").strip()[:16]
-        eng = str(r.get("engine") or "").strip()
-        if eng:
-            engines_used.add(eng)
-        for e in (r.get("engines") or []):
-            if isinstance(e, str) and e.strip():
-                engines_used.add(e.strip())
+        pub = (_text(r.get("publishedDate")) or _text(r.get("pubdate"))).strip()[:16]
+        engines = r.get("engines")
+        engines_used |= {e.strip() for e in map(_text, [r.get("engine"), *(engines if isinstance(engines, list) else [])]) if e.strip()}
         items.append(
             {
                 "title": title,
                 "url": url,
-                "domain": domain,
+                "domain": _domain(url),
                 "snippet": snippet,
                 "published_date": pub,
-                "score": round(float(r.get("score") or 0.0), 3),
+                "score": round(_score(r), 3),
             }
         )
         if len(items) >= cap:
@@ -377,15 +418,156 @@ async def searxng_search(
     }
 
 
-async def test_searxng_connection(base_url: str, *, query: str = "taipei weather") -> dict[str, Any]:
-    """Quick connectivity & JSON-format health check for SearXNG."""
-    res = await searxng_search(base_url, query, max_results=3, timeout=6.0)
+def tavily_url() -> str:
+    """`WATCHBOT_TAVILY_URL` is another place that answers in the same way."""
+    return os.environ.get("WATCHBOT_TAVILY_URL", "").strip() or "https://api.tavily.com/search"
+
+
+def _without_marks(markdown: str, title: str) -> str:
+    """The text of a page as Tavily has it: without the marks, and without the title at the beginning, which is there already."""
+    first, _, rest = markdown.partition("\n")
+    heading = first.lstrip("# ").strip()
+    text = rest if first.startswith("#") and heading and heading in title else markdown
+    return _MARKDOWN_MARKS_RE.sub(" ", text.replace("[...]", "…").replace("**", ""))
+
+
+async def tavily_search(
+    api_key: str,
+    query: str,
+    *,
+    max_results: int = 5,
+    time_range: str = "",
+    timeout: float = 8.0,
+    client: httpx.AsyncClient | None = None,
+) -> dict[str, Any]:
+    """Ask Tavily, and return the same as `searxng_search`."""
+    from .voice_service import format_service_error  # it uses this module
+
+    clean_q = query.strip()
+    if not clean_q:
+        return {"ok": False, "query": clean_q, "error": tr("缺少搜尋關鍵字"), "results": [], "answers": []}
+    # A longer question is refused
+    asked: dict[str, Any] = {"query": clean_q[:400], "search_depth": "basic", "max_results": _how_many(max_results)}
+    if (period := time_range.strip().lower()) in VALID_TIME_RANGES:
+        asked["time_range"] = period
+    url, t0 = tavily_url(), time.perf_counter()
+    http = client or httpx.AsyncClient()
+    try:
+        resp, content = await _ask(http, "POST", url, json=asked, headers={"Authorization": f"Bearer {api_key}"}, timeout=timeout)
+        resp.raise_for_status()
+        if len(api_key) >= 8:  # it can be repeated in there. A shorter one is none of Tavily, and could be a part of a word
+            content = content.replace(api_key.encode(), b"***")
+        payload = json.loads(content)
+    except Exception as exc:
+        logger.warning("Tavily query failed: %s", what_failed(exc))
+        used_up = tr("Tavily 的額度已用完")
+        known = {401: tr("API Key 錯誤"), 429: tr("搜尋次數過多，請稍後再試"), 432: used_up, 433: used_up}
+        status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
+        return {
+            "ok": False,
+            "query": clean_q,
+            "url": url,
+            "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            "error": known.get(status) or format_service_error(exc, kind="service"),
+            "results": [],
+            "answers": [],
+        }
+    finally:
+        if client is None:
+            await http.aclose()
+    results = payload.get("results") if isinstance(payload, dict) else None
+    read = [
+        {**r, "publishedDate": r.get("published_date"), "content": _without_marks(_text(r.get("content")), _text(r.get("title")))}
+        for r in (results[:20] if isinstance(results, list) else [])  # it never has more
+        if isinstance(r, dict)
+    ]
+    # It sends about 1000 characters of each page. In the first 220 the answer is often missing
+    return _found(clean_q, url, round((time.perf_counter() - t0) * 1000.0, 1), read, [], max_results, max_chars=400)
+
+
+@dataclass(frozen=True)
+class _Service:
+    access: Callable[[GatewaySettings], str]  # the key or the address. Without it nothing can be searched
+    missing: str
+    search: Callable[..., Awaitable[dict[str, Any]]]
+
+
+_SERVICES = {
+    "tavily": _Service(lambda s: s.tavily_api_key.strip(), "尚未設定 API Key", tavily_search),
+    "searxng": _Service(lambda s: normalize_searxng_url(s.searxng_base_url), "未設定 SearXNG 網址", searxng_search),
+    "none": _Service(lambda _: "", "尚未選擇搜尋服務", searxng_search),  # it is never asked
+}
+
+# For the model. Why it failed is in the log, and on the page that tests the search
+SEARCH_FAILED = "搜尋暫時失敗，請誠實簡短告知無法查詢即時資料。"
+
+
+class WebSearch:
+    """The search service that is chosen in `settings`, for all models that do not search by themselves."""
+
+    def __init__(self, settings: GatewaySettings) -> None:
+        self.id = settings.search_service_now
+        self._service = _SERVICES[self.id]
+        self._access = self._service.access(settings)
+        self._max_results = settings.searxng_max_results
+
+    @property
+    def ready(self) -> bool:
+        return bool(self._access)
+
+    def tool(self, api: Literal["openai", "anthropic", "gemini"]) -> dict[str, Any]:
+        """How it is described to the model. What was always said about SearXNG stays; the others are not named."""
+        tool = json.loads(json.dumps({"openai": LOCAL_WEB_TOOLS[0], "anthropic": ANTHROPIC_SEARXNG_TOOL, "gemini": GEMINI_SEARXNG_TOOL}[api]))
+        if self.id != "searxng":
+            described = tool["function"] if api == "openai" else tool
+            described["description"] = described["description"].replace("使用 SearXNG ", "").replace(" via SearXNG", "")
+        return tool
+
+    async def search(
+        self,
+        query: str,
+        *,
+        max_results: int | None = None,
+        time_range: str = "",
+        timeout: float = 8.0,
+        client: httpx.AsyncClient | None = None,
+    ) -> dict[str, Any]:
+        if not self.ready:
+            return {"ok": False, "query": query, "error": tr(self._service.missing), "results": [], "answers": []}
+        return await self._service.search(
+            self._access,
+            query,
+            max_results=max_results or self._max_results,
+            time_range=time_range,
+            timeout=timeout,
+            client=client,
+        )
+
+    async def answer(self, raw_args: Any) -> tuple[str, str]:
+        """Execute one `web_search` function call and return `(query, formatted_text)`."""
+        query, time_range = parse_web_search_args(raw_args)
+        if not query:
+            return "", "缺少搜尋關鍵字，請改用具體關鍵字或直接回覆。"
+        res = await self.search(query, time_range=time_range)
+        if res.get("ok"):
+            return query, format_search_results_for_llm(
+                query,
+                res.get("results") or [],
+                res.get("answers") or [],
+            )
+        if self.id == "searxng":
+            return query, f"搜尋暫時失敗（{res.get('error') or '無法連線 SearXNG'}），請誠實簡短告知無法查詢即時資料。"
+        return query, SEARCH_FAILED
+
+
+def _tested(res: dict[str, Any]) -> dict[str, Any]:
+    """What a page is told about a search that was only a test."""
     if not res.get("ok"):
         return {
             "ok": False,
-            "url": res.get("url") or normalize_searxng_url(base_url),
+            "url": res.get("url") or "",
             "latency_ms": res.get("latency_ms", 0.0),
-            "error": res.get("error") or tr("連線失敗"),
+            "error": res.get("for_page") or res.get("error") or tr("連線失敗"),
         }
     return {
         "ok": True,
@@ -395,3 +577,13 @@ async def test_searxng_connection(base_url: str, *, query: str = "taipei weather
         "engines": res.get("engines", []),
         "sample_title": res["results"][0]["title"] if res["results"] else "",
     }
+
+
+async def test_searxng_connection(base_url: str, *, query: str = "taipei weather") -> dict[str, Any]:
+    """Quick connectivity & JSON-format health check for SearXNG."""
+    return _tested(await searxng_search(base_url, query, max_results=3, timeout=6.0))
+
+
+async def try_search(settings: GatewaySettings) -> dict[str, Any]:
+    """The same for the service that is chosen in `settings`."""
+    return _tested(await WebSearch(settings).search("taipei weather", max_results=3))

@@ -6,6 +6,7 @@
 - [不使用 Docker](#不使用-docker)
 - [角色和模型](#角色和模型)
 - [語音](#語音)
+- [網路搜尋](#網路搜尋)
 - [手錶](#手錶)
 - [存取金鑰和安全性](#存取金鑰和安全性)
 - [更新](#更新)
@@ -26,7 +27,7 @@ docker compose logs watchbot-gateway
 
 ### Debian、Ubuntu
 
-以 root 執行，會安裝成開機自動啟動的服務，並顯示存取金鑰。系統的 Python 比 3.11 舊時（例如 Ubuntu 22.04），會另外下載一份，只放在這個資料夾裡。
+以 root 執行，會安裝成開機自動啟動的服務，並顯示存取金鑰。Python 會另外下載（約 50 MB），只放在這個資料夾裡，不影響系統原有的。
 
 ```bash
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -36,7 +37,7 @@ bash deploy/install-lxc.sh
 
 ### Windows
 
-需要 [Git](https://git-scm.com/downloads/win)。電腦上沒有 Python 3.11 以上時，會自動下載一份，只放在這個資料夾裡。
+需要 [Git](https://git-scm.com/downloads/win)。Python 會自動下載（約 40 MB），只放在這個資料夾裡，不影響電腦上原有的。
 
 ```powershell
 git clone https://github.com/igen0101z/xingyu-watch.git
@@ -72,7 +73,7 @@ cd xingyu-watch
 
 vLLM-Omni 和 SGLang-Omni 的每個伺服器只執行一個模型，填寫它執行的那一個即可。聲線需要其他模型的角色，會改用這個模型的聲音。
 
-**加裝 `voice-cpu`**：依 Gateway 的安裝方式，在 `xingyu-watch` 資料夾執行對應的指令。會下載約 572 MB 的模型和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
+**加裝 `voice-cpu`**：依 Gateway 的安裝方式，在 `xingyu-watch` 資料夾執行對應的指令。會下載約 572 MB 的模型（ARM 約 900 MB）和約 160 MB 的套件。其中 SenseVoice 模型不是開源授權，eSpeak NG 採用 GPL-3.0，見 [`NOTICE`](../voice-cpu/NOTICE)。
 
 | 安裝方式 | 指令 |
 |---|---|
@@ -83,6 +84,27 @@ vLLM-Omni 和 SGLang-Omni 的每個伺服器只執行一個模型，填寫它執
 再到「設定 → 語音」選擇「Gateway 主機（CPU）」，點選「設為主要語音」並儲存。其他選項和移除的方式見 [`voice-cpu`](../voice-cpu/README.zh-TW.md)。
 
 > 瀏覽器只允許在 HTTPS 或 `localhost` 使用麥克風。要從其他裝置用語音聊天，請先設定 HTTPS，或使用手錶。
+
+## 網路搜尋
+
+Gemini、Claude、DeepSeek 和 Grok 有內建的搜尋。其他模型要搜尋時，請到「設定 → 網路搜尋」選擇服務。所有模型共用這個服務，每個模型可以分別選擇使用它、使用內建的搜尋，或關閉。
+
+| 服務 | 需要準備 |
+|---|---|
+| [Tavily](https://www.tavily.com) | 雲端服務，有免費額度。在 [app.tavily.com](https://app.tavily.com) 取得 API Key |
+| [SearXNG](https://github.com/searxng/searxng) | 自行架設，不需要 API Key。用 Docker 安裝 Gateway 時，可以照下面加裝。使用現有的 SearXNG 時，請填寫它的網址，並在 `settings.yml` 的 `search.formats` 加入 `json` |
+
+使用 OpenAI、OpenRouter 或其他相容服務的模型，預設為「關閉」。要搜尋時，請在同一頁的「各模型的搜尋方式」變更。
+
+**加裝 SearXNG（用 Docker 安裝 Gateway 時）**：在 `xingyu-watch` 資料夾執行，會從 Docker Hub 下載約 104 MB。SearXNG 是另外的程式，採用 AGPL-3.0。
+
+```bash
+docker compose --profile searxng up -d
+```
+
+再到「設定 → 網路搜尋」選擇「SearXNG」，點選「自動偵測」並儲存。網址欄已填寫其他網址時，請先清空，才會顯示「自動偵測」。SearXNG 不會對區域網路開放，只有這個專案的容器能連線。
+
+要移除時，執行 `docker compose --profile searxng rm -sf searxng`，再到控制台選擇其他服務或「不使用」。
 
 ## 手錶
 
@@ -147,19 +169,25 @@ adb -s <手錶 IP:連線埠號> install -r app/build/outputs/apk/debug/app-debug
 - **忘記金鑰**：查看 `gateway/data/runtime_config.json` 的 `watchbot_access_token`；沒有這個檔案或這一項，或是那組金鑰無法登入時，查看 `.env`（Docker 在根目錄，其他方式在 `gateway/`）。也可以在 `.env` 設定一組新的 `WATCHBOT_ACCESS_TOKEN`，再重新啟動 Gateway（Docker 執行 `docker compose up -d`）。
 - 從外面連線時，請使用 HTTPS 的反向代理或 VPN，不要直接開放埠號。手錶要填最終的網址，因為它不會跟著轉址。
 - 在區域網路內用 `http://`、`ws://` 連線時沒有加密，同一個網路的人可能看得到對話和存取金鑰。無法信任所在的網路時，請改用 HTTPS 或 VPN。
-- 本機的 MCP 伺服器會在主機上執行指令，所以預設不能從網頁新增或修改。需要時在 `.env` 設定 `WATCHBOT_ALLOW_WEB_STDIO_MCP=1`，完成後改回 `0`。每次變更後都要重新啟動 Gateway（Docker 執行 `docker compose up -d`）。
+- 本機的 MCP 伺服器會在主機上執行指令，所以預設無法從網頁新增或修改。需要時在 `.env` 設定 `WATCHBOT_ALLOW_WEB_STDIO_MCP=1`，完成後改回 `0`。每次變更後都要重新啟動 Gateway（Docker 執行 `docker compose up -d`）。
 - 回報漏洞的方式見 [SECURITY.md](../SECURITY.md#安全性)。
 
 ## 更新
+
+有新版本時，會顯示在網頁控制台的「設定 → 關於」，但不會自動更新。
 
 對話、記憶和設定都在 `gateway/data/`，自己設定的金鑰在 `.env`。更新前請先停止 Gateway，再備份這兩個。
 
 | 安裝方式 | 在 `xingyu-watch` 資料夾執行 |
 |---|---|
-| Docker | `git pull`，再執行 `docker compose up -d --build`（有加裝 `voice-cpu` 時，在 `up` 前面加上 `--profile voice-cpu`） |
-| Debian、Ubuntu | `git pull`，再執行 `bash gateway/deploy/install-lxc.sh`（有加裝 `voice-cpu` 時，再執行 `systemctl restart watchbot-voice-cpu`） |
+| Docker | `git pull`，再執行 `docker compose up -d --build`（有加裝 `voice-cpu` 時，在 `up` 前面加上 `--profile voice-cpu`；有加裝 SearXNG 時，加上 `--profile searxng`） |
+| Debian、Ubuntu | 以 root 執行 `git pull`，再執行 `bash gateway/deploy/install-lxc.sh`（有加裝 `voice-cpu` 時，再執行 `systemctl restart watchbot-voice-cpu`） |
 | Windows | 關閉 Gateway，執行 `git pull`，再用 `start-windows.bat` 啟動（`voice-cpu` 會一起更新） |
 | 手錶 | 下載新的 `xingyu-watch.apk`，照[手錶](#手錶)的第 3 步重新安裝。不用和控制台重新配對。自己編譯的請重新編譯並安裝 |
+
+SearXNG 要另外更新：執行 `docker compose --profile searxng pull searxng`，再執行 `docker compose --profile searxng up -d`。搜尋不到任何結果時，也請先更新。
+
+不使用 Docker、從 0.9.1 以前（含）的版本更新時，會換成新的 Python。Windows 防火牆會再詢問一次，請選擇「允許」；自己安裝在 `gateway/.venv` 的套件要重新安裝。更新後無法啟動時，請確認網路，再照上表更新一次。
 
 在 Debian 或 Ubuntu 用 0.9.0 以前（含）的版本加裝 `voice-cpu` 的，請再執行一次[語音](#語音)的安裝指令，選擇和之前一樣的項目，會補上一個小模型（0.6 MB），雜音較不會被當成說話。Docker 會自動下載。
 

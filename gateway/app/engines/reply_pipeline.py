@@ -233,6 +233,9 @@ class ReplyPipeline:
         self._left_out = LeftOut(speech)
         self._worker_task: asyncio.Task[None] | None = None
         self._finished: bool = False
+        # What the answer has used. The engine sets it when the service has taken the question: from then on it costs something,
+        # also when somebody stops the answer. Gets the words, and `stopped` when the rest of them does not come
+        self.usage_builder: Callable[..., dict[str, Any]] | None = None
 
         self._written = ""  # all the Chinese so far as the model wrote it: tells whether it writes Simplified
         self._full_text_parts: list[str] = []  # as the model wrote them
@@ -290,6 +293,9 @@ class ReplyPipeline:
             return
         if exc_type is asyncio.CancelledError:
             self._worker_task.cancel()
+            if self.usage_builder is not None and self._callbacks.on_usage is not None:
+                used = self.usage_builder("".join(self._full_text_parts), stopped=True)
+                asyncio.create_task(self._callbacks.on_usage(used))  # the next question does not wait until every page knows it
             return
         if exc_type is not None:
             await self._sentence_queue.put(None)
@@ -496,7 +502,7 @@ class ReplyPipeline:
         self,
         *,
         stop_reason: str = "",
-        usage_builder: Callable[[str], dict[str, Any]] | None = None,
+        usage_builder: Callable[..., dict[str, Any]] | None = None,
         after_a_tool: bool = False,
         wanted_a_tool: bool = False,
     ) -> ReplyPipelineResult:
@@ -506,6 +512,7 @@ class ReplyPipeline:
         before that, and that it is there comes before it is sent: a page that does not read holds that up (C-61)."""
         if self._worker_task is None:
             self.start()
+        self.usage_builder = usage_builder
 
         truncated = (not self._repetition_tripped) and is_length_truncated(stop_reason)
         truncated_discarded = too_long = only_before = False
@@ -598,6 +605,7 @@ class ReplyPipeline:
         if full_text and self._callbacks.on_answer is not None:
             await self._callbacks.on_answer(full_text, final_emotion)
         if usage_builder is not None and self._callbacks.on_usage is not None:
+            self.usage_builder = None  # only once, also when it is stopped from here on
             await self._callbacks.on_usage(usage_builder(full_text))
         if self._emitted_emotion is None:
             await self._callbacks.on_emotion(final_emotion)

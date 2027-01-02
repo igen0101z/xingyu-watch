@@ -209,7 +209,7 @@ export function createPortrait(glCanvas, ovCanvas) {
 
   // Shows a rig whose pictures are in `folder`. The layers appear as they arrive; with `whole`, what is shown now
   // stays until all of them are there. False when a newer load() took over, or when not a single picture arrived;
-  // with `all`, when one of them did not.
+  // with `all`, when one of them did not. Otherwise how many are missing.
   async function load(next, folder, whole = false, all = false) {
     const mine = (job = {});
     const arrived = new Map();
@@ -240,7 +240,7 @@ export function createPortrait(glCanvas, ovCanvas) {
       rig = next;
       arrived.forEach((img, file) => add(file, img));
     }
-    return true;
+    return { missing };
   }
 
   // What is on its way does not come any more; what is shown stays.

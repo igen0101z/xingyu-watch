@@ -54,7 +54,7 @@ if (Get-PythonVersion $VenvPython) {
 } else {
     Write-Host "[voice-cpu] Its Python environment is missing. Delete the folder $Models yourself, and change the speech service in the console." -ForegroundColor Yellow
 }
-foreach ($name in ".venv", ".python", ".uv", ".env", "voice.log") {
+foreach ($name in ".venv", ".venv-before", ".python", ".uv", ".env", "voice.log") {
     if (Test-Path $name) { Remove-Item -Recurse -Force $name }
 }
 Write-Host "[voice-cpu] Removed."

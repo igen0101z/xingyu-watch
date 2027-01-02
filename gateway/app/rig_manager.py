@@ -7,9 +7,11 @@ import logging
 import os
 import re
 import shutil
+import threading
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -242,6 +244,13 @@ def rig_id(raw: str | None) -> str:
     `_none_` or `Glm` gets past a check and still means the same folder."""
     cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw or "").strip("_")
     return cleaned if re.search(r"[a-zA-Z0-9]", cleaned) else ""
+
+
+def is_drawing(rig: Any) -> bool:
+    """Whether everybody can use what this rig.json says: it has layers, and each one a picture. Whether the pictures are
+    there is not looked at, because this is asked with every connection."""
+    layers = rig.get("layers") if isinstance(rig, dict) else None
+    return isinstance(layers, list) and bool(layers) and all(isinstance(x, dict) and isinstance(x.get("file"), str) and x["file"] for x in layers)
 
 
 def clean_and_crop_layer(
@@ -493,6 +502,17 @@ def _build_layer_entry(
     }
 
 
+def _one_at_a_time(change: Callable[..., Any]) -> Callable[..., Any]:
+    """The workshop changes drawings in the event loop, and a download does in a thread (`Drawings`)."""
+
+    @wraps(change)
+    def alone(self: RigManager, *args: Any, **kw: Any) -> Any:
+        with self.changing:
+            return change(self, *args, **kw)
+
+    return alone
+
+
 class RigManager:
     """Manages 2.5D layered mesh rigs (See-through PSD / transparent PNGs) for Web Rig Studio & Watch 8 OTA sync."""
 
@@ -500,6 +520,7 @@ class RigManager:
         self._dir = base_dir or RIGS_DIR
         self._dir.mkdir(parents=True, exist_ok=True)
         self._faces: dict[str, tuple[int, bytes]] = {}
+        self.changing = threading.RLock()  # only for the moment of a change: the event loop waits for it
         for old in self._dir.glob(".backup_*"):  # it was put aside for a new one that never took its place
             place = self._dir / old.name.removeprefix(".backup_").rpartition("_")[0]
             if not place.exists():
@@ -533,8 +554,10 @@ class RigManager:
             return None
         try:
             rig = json.loads(p.read_text(encoding="utf-8"))
+            if not is_drawing(rig):
+                return None
             # Backfill anchors if an older rig.json was saved prior to shared-pivot rigging
-            if "anchors" not in rig and rig.get("layers"):
+            if "anchors" not in rig:
                 anchors, _, _ = compute_anchors_and_autofit(
                     rig["layers"],
                     rig.get("canvas_w", 1024),
@@ -615,6 +638,7 @@ class RigManager:
         used = {x.lower() for x in (NO_RIG, *taken, *(p.name for p in self._dir.iterdir()))}
         return next(i for i in (base, *(f"{base}_{n}" for n in range(2, 10_000))) if i not in used)
 
+    @_one_at_a_time
     def rename(self, avatar_id: str, name: str) -> dict[str, Any]:
         """The version stays: nothing changes for the watch."""
         rig = self.get_rig(avatar_id)
@@ -627,6 +651,7 @@ class RigManager:
         self._save_rig(avatar_id, rig)
         return rig
 
+    @_one_at_a_time
     def update_rig(self, avatar_id: str, patch: dict[str, Any]) -> dict[str, Any]:
         rig = self.get_rig(avatar_id)
         if rig is None:
@@ -692,6 +717,7 @@ class RigManager:
         staging.mkdir(parents=True, exist_ok=True)
         return staging
 
+    @_one_at_a_time
     def _commit_staging_dir(self, avatar_id: str, staging_dir: Path, rig: dict[str, Any]) -> None:
         """Write rig.json into staging and atomically swap it into the live avatar folder (rollback on error)."""
         if name := rig.get("name") or (self.get_rig(avatar_id) or {}).get("name"):

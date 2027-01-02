@@ -1,0 +1,11 @@
+# For the searxng service in docker-compose.yml. Anything not set here keeps SearXNG's default.
+# Its secret is made when the container starts, so there is none in this file.
+use_default_settings: true
+
+search:
+  formats:
+    - html
+    - json  # what the Gateway reads
+
+server:
+  limiter: false  # only the Gateway can reach it

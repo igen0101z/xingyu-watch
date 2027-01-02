@@ -86,7 +86,9 @@ class VoiceWebSocketSession:
 
     def busy_with(self, profile_id: str) -> bool:
         live = self.live_session
-        going_on = self.turn_running() or self.recording or self.ctx.is_playing(self.ws)
+        if self.ctx.is_playing(self.ws) and self.ctx.profile_mgr.active_id == profile_id:  # a console plays what was asked at another one as well
+            return True
+        going_on = self.turn_running() or self.recording
         return (going_on and self.turn_profile_id == profile_id) or (live is not None and live._bound_profile_id == profile_id)
 
     def _drop_recording(self) -> bool:
@@ -96,12 +98,13 @@ class VoiceWebSocketSession:
         return was
 
     async def _silence_here(self) -> None:
-        """For what is said to a shake. `on_clear_audio` tells all the consoles, and they can still be saying something else."""
+        """For what is said at the watch. `on_clear_audio` tells all the consoles, and they can still be saying something else."""
         if not self.is_watch:  # what one console says is heard at all of them
             await self.callbacks.on_clear_audio()
             return
         self.ctx.playback_until.pop(self.ws, None)
-        await send_in_time(self.ws, {"type": "clear_audio"}, self.ctx.hub)
+        # At the consoles her mouth can be moving for the watch. They do not wait for a slow one: it would reach them during the next answer.
+        await asyncio.gather(send_in_time(self.ws, {"type": "clear_audio"}, self.ctx.hub), self.ctx.hub.broadcast_monitors({"type": "audio_end", "remaining": 0}))
 
     async def _not_heard(self, why: str) -> None:
         """There is nothing to answer. Only who spoke is told: it is no news to the others."""
@@ -113,7 +116,8 @@ class VoiceWebSocketSession:
             return
         if not self.ctx.occupied(besides=self):
             if clear_audio:
-                await self.callbacks.on_clear_audio()
+                elsewhere = any(self.ctx.is_playing(ws) for ws in self.ctx.playback_until if ws is not self.ws)  # that was not stopped here
+                await (self._silence_here() if elsewhere else self.callbacks.on_clear_audio())
             await self.callbacks.on_status("idle")
         elif self.is_watch:
             prof = self.ctx.profile_mgr.active_profile
@@ -121,7 +125,7 @@ class VoiceWebSocketSession:
             for event in ([{"type": "clear_audio"}] if clear_audio else []) + [{"type": "status", "state": "idle", "engine": prof.engine, "profile_id": prof.id}]:
                 await send_in_time(self.ws, event)
 
-    async def _begin_turn(self, turn: Coroutine[Any, Any, None], *, question: str = "") -> None:
+    async def _begin_turn(self, turn: Coroutine[Any, Any, None], *, question: str = "", touched: bool = False) -> None:
         ctx = self.ctx
         pid = ctx.profile_mgr.active_id
         async with ctx.turn_lock:  # two connections may begin in the same moment
@@ -133,8 +137,8 @@ class VoiceWebSocketSession:
                 return
             await self._stop_active_turn()
             await ctx.stop_turns(besides=self)
-            if question:
-                await ctx.stop_voices()
+            if not touched:
+                await ctx.stop_voices(asking=self)
             elif ctx.is_playing(self.ws):  # what she says to a shake ends only what is said at the same place
                 await self._silence_here()
             self.turn_profile_id = pid
@@ -151,16 +155,23 @@ class VoiceWebSocketSession:
             was = True
             if self.is_watch:  # it would go on recording. The consoles see it from what has changed.
                 await send_in_time(self.ws, {"type": "recording_dropped"})
-        if for_good and self.ctx.is_playing(self.ws):  # all of the answer was sent, but not all of it was heard
+        silenced = for_good and self.ctx.is_playing(self.ws)
+        if silenced:  # all of the answer was sent, but not all of it was heard
             await self.callbacks.on_clear_audio()
         if for_good and self.live_session is not None:
             await self._close_live_session()
             await self.callbacks.on_clear_audio()
             was = True
-        if was and self.is_watch and not self.recording:  # the consoles hear what goes on from whoever ended this turn
+        if was or silenced:
+            await self.tell_the_watch_it_is_over()
+        return was
+
+    async def tell_the_watch_it_is_over(self) -> None:
+        """The consoles hear what goes on from whoever ended it. The watch put the first `idle` aside because it was still playing,
+        and forgot it with `clear_audio`: it would go on looking as if she spoke, and take the next press for "stop"."""
+        if self.is_watch and not self.recording:
             prof = self.ctx.profile_mgr.active_profile
             await send_in_time(self.ws, {"type": "status", "state": "idle", "engine": prof.engine, "profile_id": prof.id})
-        return was
 
     async def _send_welcome(self) -> None:
         ctx = self.ctx
@@ -198,6 +209,7 @@ class VoiceWebSocketSession:
                     "first_time": first_time(ctx),
                     "in_container": in_container(),
                     "drawings": ctx.drawings.public(),
+                    "updates": ctx.updates.public(),
                     "voice_providers": list_voice_providers_public(),
                     "voice_service_status": ctx.voice_service.status_dict(),
                     "preset_voices": preset_voices(),
@@ -520,7 +532,7 @@ class VoiceWebSocketSession:
                 self.turn_profile_id = ctx.profile_mgr.active_id
                 self.recording = True
                 await callbacks.on_clear_audio()
-                await ctx.stop_voices()
+                await ctx.stop_voices(asking=self)
                 await callbacks.on_status("listening")  # before anybody can end it, or the consoles would go on listening
             if ctx.active_engine_mode() == "gemini_live":
                 try:
@@ -601,7 +613,7 @@ class VoiceWebSocketSession:
                 and cooldown_ok
             ):
                 ctx.pet_voice_last_at[pid] = now_ts
-                await self._begin_turn(self._run_text(pet_prompt_for_level(aff_level), ephemeral=True))
+                await self._begin_turn(self._run_text(pet_prompt_for_level(aff_level), ephemeral=True), touched=True)
 
         elif mtype == "shake":
             pid = ctx.profile_mgr.active_id
@@ -621,7 +633,7 @@ class VoiceWebSocketSession:
                 and not ctx.occupied(besides=self)  # a shake does not end what is said at the computer
                 and mode not in ("muse_bridge", "gemini_live")
             ):
-                await self._begin_turn(self._run_text(shake_prompt_for_level(aff_level), ephemeral=True))
+                await self._begin_turn(self._run_text(shake_prompt_for_level(aff_level), ephemeral=True), touched=True)
 
         elif mtype == "text":
             user_text = (data.get("text") or "").strip()
@@ -656,6 +668,7 @@ class VoiceWebSocketSession:
                     await self._stop_active_turn()
                     await self._close_live_session()
                     await ctx.stop_turns(besides=self, for_good=True)
+                    await ctx.stop_voices(asking=self)  # here too: some of it can still be on its way, and as long as she speaks, a pat is not answered
                     ctx.profile_mgr.activate(pid)
                     await ctx.broadcast_profile_change()
                 await callbacks.on_status("idle")

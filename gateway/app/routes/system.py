@@ -26,8 +26,9 @@ from ..lang import tr
 from ..profiles import CharacterProfileUpdate
 from ..readiness import look
 from ..storage import StoreUnavailableError, what_failed
+from ..updates import UpdatesUnknownError
 from ..voice_service import format_service_error
-from ..web_search import normalize_searxng_url, test_searxng_connection
+from ..web_search import SEARXNG_IN_DOCKER, normalize_searxng_url, test_searxng_connection, try_search
 
 logger = logging.getLogger("watchbot.gateway")
 
@@ -164,6 +165,15 @@ def build_system_router(ctx: AppContext) -> APIRouter:
         """Whether the present character can be talked to, for the home page. Costs nothing, see `readiness`."""
         return await look(ctx)
 
+    @router.post("/api/updates/check")
+    async def check_for_updates() -> dict[str, Any]:
+        """Now, and not only once a day (C-79). It also works while the daily one is turned off."""
+        try:
+            await ctx.updates.check()
+        except UpdatesUnknownError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return ctx.updates.public()
+
     @router.get("/api/config")
     async def get_config() -> dict[str, Any]:
         return ctx.config_mgr.public_dict()
@@ -185,7 +195,7 @@ def build_system_router(ctx: AppContext) -> APIRouter:
             patch.searxng_base_url = normalize_searxng_url(raw_sx) if raw_sx else ""
         key_before = ctx.expected_token()
         ctx.config_mgr.update(patch)
-        if patch.model_fields_set & {"omlx_base_url", "omlx_api_key", "omlx_llm_model", "searxng_base_url"}:
+        if patch.model_fields_set & {"omlx_base_url", "omlx_api_key", "omlx_llm_model", "search_service", "tavily_api_key", "searxng_base_url"}:
             ctx.offer_tools_again()
         await ctx.voice_service.on_config_changed()
         if (key_now := ctx.expected_token()) != key_before:
@@ -301,6 +311,18 @@ def build_system_router(ctx: AppContext) -> APIRouter:
         target_url = (req.base_url if req and req.base_url.strip() else ctx.config_mgr.settings.searxng_base_url)
         q = (req.query if req and req.query.strip() else "taipei weather")
         return await test_searxng_connection(target_url, query=q)
+
+    @router.post("/api/test-search")
+    async def test_search(req: RuntimeConfigUpdate | None = None) -> dict[str, Any]:
+        """One search with what is on the page, without saving it. Without a key, the stored one is used."""
+        req = req or RuntimeConfigUpdate()
+        req.tavily_api_key = (req.tavily_api_key or "").strip() or None
+        return await try_search(ctx.config_mgr.preview(req))
+
+    @router.post("/api/find-searxng")
+    async def find_searxng() -> dict[str, Any]:
+        """Whether the one of our docker-compose.yml is there. The page enters the address, and the user saves it."""
+        return {**await test_searxng_connection(SEARXNG_IN_DOCKER), "url": SEARXNG_IN_DOCKER}
 
     @router.post("/api/pet")
     async def trigger_pet(req: PetRequest) -> dict[str, Any]:

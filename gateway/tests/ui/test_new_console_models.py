@@ -89,11 +89,37 @@ def choice(page, name: str):
     return page.get_by_role("combobox", name=re.compile(f"^{name}"))
 
 
+def held(page, path: str) -> list:
+    """Requests that wait for their answer. They come a moment after `page.expect_request` is over: wait for something on the page first."""
+    waiting: list = []
+    page.route(f"**/api/{path}", lambda r: waiting.append(r))
+    return waiting
+
+
+def worked_with(page, response) -> None:
+    """The answer is there, and so is what the page made of it. `response`: what `page.expect_response` gives."""
+    response.value.finished()
+    page.evaluate("() => new Promise((done) => setTimeout(() => requestAnimationFrame(() => done()), 0))")
+
+
+def answered(page, route, json: dict | None = None) -> None:
+    """Lets a request go on that was held."""
+    with page.expect_response(lambda r: r.request == route.request) as response:
+        route.continue_() if json is None else route.fulfill(json=json)
+    worked_with(page, response)
+
+
+def a_moment(page) -> None:
+    """Whatever the page was about to send is sent by now."""
+    page.evaluate("() => fetch('/api/health').then((r) => r.text())")
+
+
 def save(page) -> None:
     page.locator(".savebar").get_by_role("button", name="儲存").click()
 
 
 def test_every_service_has_its_own_settings(server, open_page) -> None:
+    server.api("/api/config", {"searxng_base_url": "http://192.168.1.20:8888"})
     for i, (_, stored, *_rest) in enumerate(SERVICES):
         server.api("/api/model-profiles", {"id": f"m{i}", "name": f"模型{i}", **stored})
     page = open_model(server, open_page, "m0")
@@ -128,9 +154,9 @@ def test_typed_text_and_choices_send_only_what_changed(server, open_page) -> Non
 
     # Saved at once
     page.get_by_role("switch", name="深度思考").click()
-    choice(page, "網路搜尋").select_option("off")
+    with page.expect_request(lambda r: r.method == "POST" and "llm_search_mode" in (r.post_data or "")):
+        choice(page, "網路搜尋").select_option("off")
     toast(page, "已儲存")
-    page.wait_for_timeout(200)
     assert sent == [("POST", path, {"llm_disable_thinking": False}), ("POST", path, {"llm_search_mode": "off"})]
 
     # Typed, and out of range
@@ -190,6 +216,7 @@ def test_another_address_says_that_the_key_has_to_be_typed_again(server, open_pa
 
 
 def test_moving_to_another_service(server, open_page) -> None:
+    server.api("/api/config", {"searxng_base_url": "http://192.168.1.20:8888"})
     # Before the page is opened: the answer to something that was saved may come late, with a list from before this one (C-61)
     server.api("/api/model-profiles", {"id": "gem", "name": "G", "llm_provider": "gemini", "voice_pipeline": "gemini_live"})
     server.api("/api/model-profiles", {"id": "ds", "name": "DeepSeek", "llm_model": "deepseek-chat", "llm_api_key": "sk-deepseek"})
@@ -369,9 +396,9 @@ def test_gemini_live_and_the_borrowed_key(server, open_page) -> None:
     expect(link.get_by_role("button", name="清除")).to_have_count(0)
     page.get_by_role("radio", name="Gemini Live").click()
     page.get_by_label("Gemini 聲音").select_option("Leda")
-    page.get_by_role("combobox", name="深度思考").select_option("high")
+    with page.expect_request(lambda r: r.method == "POST" and "llm_thinking_level" in (r.post_data or "")):
+        page.get_by_role("combobox", name="深度思考").select_option("high")
     toast(page, "已儲存")
-    page.wait_for_timeout(200)
     path = "model-profiles/second"
     assert sent == [("POST", path, {"voice_pipeline": "gemini_live"}), ("POST", path, {"gemini_voice_name": "Leda"}), ("POST", path, {"llm_thinking_level": "high"})]
     page.goto(f"{server.url}/#settings/model/gemini")
@@ -399,9 +426,9 @@ def test_what_claude_can_do_is_found_out_or_chosen(server, open_page) -> None:
     for label, key in (("支援關閉深度思考", "llm_supports_disable_thinking"), ("支援調整溫度", "llm_supports_temperature")):
         box = page.get_by_label(label)
         for choice, value in (("no", False), ("yes", True), ("auto", None)):
-            box.select_option(choice)
+            with page.expect_response("**/api/model-profiles/c"):
+                box.select_option(choice)
             expect(box).to_have_value(choice)
-            page.wait_for_timeout(150)
             assert sent[-1] == ("POST", "model-profiles/c", {key: value})
             assert model(server, "c")[key] is value
     page.get_by_label("溫度", exact=False).first.fill("1.7")
@@ -444,27 +471,6 @@ def test_testing_saves_first_and_tells_what_it_found(server, open_page, ai) -> N
     go.click()
     toast(page, "請輸入名稱")
     assert sent == []
-
-
-def test_searxng_is_one_address_for_all_models(server, open_page) -> None:
-    page = open_model(server, open_page, "qwen")
-    page.route("**/api/test-searxng", lambda r: r.fulfill(json={"ok": True, "latency_ms": 12, "count": 5, "sample_title": "台北天氣"} if json.loads(r.request.post_data)["base_url"] else {"ok": False, "error": "沒有網址"}))
-    box, sent = page.get_by_label("SearXNG 網址"), requests_of(page)
-    expect(page.get_by_role("link", name="在 GitHub 查看")).to_have_attribute("href", "https://github.com/searxng/searxng")
-    box.fill(" http://10.0.0.5:8888 ")
-    expect(page.locator(".savebar")).to_be_visible()
-    page.get_by_role("button", name="測試搜尋").click()
-    expect(page.get_by_text("搜尋正常：12 毫秒，找到 5 筆，例如「台北天氣」")).to_be_visible()
-    expect(page.locator(".savebar")).to_be_hidden()
-    assert sent == [("POST", "config", {"searxng_base_url": "http://10.0.0.5:8888"}), ("POST", "test-searxng", {"base_url": "http://10.0.0.5:8888"})]
-    box.fill("http://10.0.0.6:8888")
-    page.get_by_label("名稱", exact=True).fill("千問的模型")
-    save(page)
-    expect(page.locator(".savebar")).to_be_hidden()
-    assert server.api("/api/config")["searxng_base_url"] == "http://10.0.0.6:8888"
-    assert model(server, "qwen")["name"] == "千問的模型"
-    choice(page, "網路搜尋").select_option("off")
-    expect(box).to_have_count(0)
 
 
 def test_what_is_left_of_the_money(server, open_page) -> None:
@@ -678,7 +684,7 @@ def test_typed_text_survives_everything_else(server, open_page) -> None:
 
 
 def test_a_slow_save_belongs_to_the_model_it_was_started_for(server, open_page) -> None:
-    """The address of SearXNG is saved first; meanwhile another model with typed text is opened."""
+    """Meanwhile another model with typed text is opened."""
     server.api("/api/model-profiles", {"id": "one", "name": "第一個", "llm_provider": "omlx"})
     server.api("/api/model-profiles", {"id": "two", "name": "第二個", "llm_provider": "omlx"})
     page = open_model(server, open_page, "two")
@@ -686,10 +692,9 @@ def test_a_slow_save_belongs_to_the_model_it_was_started_for(server, open_page) 
     name.fill("第二個打到一半")
     page.goto(f"{server.url}/#settings/model/one")
     name.fill("第一個改好了")
-    page.get_by_label("SearXNG 網址").fill("http://10.0.0.5:8888")
-    waiting: list = []
-    page.route("**/api/config", lambda r: waiting.append(r))
-    save(page)
+    waiting = held(page, "model-profiles/one")
+    with page.expect_request("**/api/model-profiles/one"):
+        save(page)
     page.goto(f"{server.url}/#settings/model/two")
     expect(name).to_have_value("第二個打到一半")
     waiting[0].continue_()
@@ -812,6 +817,253 @@ def test_a_list_does_not_outlive_its_model_and_a_failed_choice_goes_back(server,
     expect(box).to_have_value("auto")
 
 
+def at(page, where: str) -> None:
+    """The address, and the page that has heard of it."""
+    page.evaluate("import('/static/console/store.js').then(({ store }) => { window.its = store; })")
+    page.wait_for_function("(where) => location.hash === `#${where}` && [its.page, its.part, its.item].filter(Boolean).join('/') === where", arg=where)
+
+
+NO_LIST = "Object.defineProperty(window, 'navigation', { value: undefined })"  # an older browser does not tell where in the history it is
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_a_page_that_was_refused_is_not_asked_about_again(server, open_page, old) -> None:
+    """The address was put back as a new entry, so that going back led to the page that had just been refused (C-89)."""
+    page = open_page(server, "settings/language", first=lambda p: old and p.add_init_script(NO_LIST))
+    page.route("**/api/billing/**", lambda r: r.fulfill(json={"ok": True, "items": {}}))
+    expect(page.get_by_role("heading", name="語言與地區", exact=True)).to_be_visible()
+    for where in ("settings/look", "settings/model/qwen", "settings/about"):
+        page.evaluate("(where) => { location.hash = where; }", where)
+        at(page, where)
+    page.go_back()
+    at(page, "settings/model/qwen")
+    page.get_by_role("button", name="新增模型").click()
+    name, question = page.get_by_role("dialog", name="新增模型").get_by_label("名稱"), page.get_by_role("dialog", name="有未儲存的變更")
+    name.fill("打到一半")
+
+    def refuse() -> None:
+        question.get_by_role("button", name="取消").click()
+        at(page, "settings/model/qwen")
+        expect(question).to_have_count(0)
+        expect(name).to_have_value("打到一半")
+
+    page.go_forward()
+    refuse()
+    page.evaluate("location.hash = '#settings/voice'")
+    refuse()
+    for _ in range(2 if old else 0):  # a step in which nothing happens, in the place of each refused page
+        page.go_back()
+        a_moment(page)
+        expect(question).to_have_count(0)
+    page.go_back()
+    expect(question).to_be_visible()
+    assert page.url.endswith("#settings/look")
+    refuse()
+    page.go_back()
+    question.get_by_role("button", name="捨棄變更").click()
+    at(page, "settings/language" if old else "settings/look")  # without the list, the refused page is gone from it
+    expect(page.get_by_role("heading", name="語言與地區" if old else "外觀", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+def test_a_page_that_was_refused_is_left_after_a_long_day_as_well(server, open_page) -> None:
+    """The browser keeps 50 entries and drops the oldest one, which changes the number of all the others (C-89)."""
+    page = open_page(server, "settings/language")
+    page.route("**/api/billing/**", lambda r: r.fulfill(json={"ok": True, "items": {}}))
+    expect(page.get_by_role("heading", name="語言與地區", exact=True)).to_be_visible()
+    for n in range(56):
+        where = ("settings/look", "settings/about")[n % 2]
+        page.evaluate("(where) => { location.hash = where; }", where)
+        at(page, where)
+    page.evaluate("location.hash = '#settings/model/qwen'")
+    page.get_by_role("button", name="新增模型").click()
+    new, question = page.get_by_role("dialog", name="新增模型"), page.get_by_role("dialog", name="有未儲存的變更")
+    new.get_by_label("名稱").fill("打到一半")
+    page.go_back()
+    question.get_by_role("button", name="取消").click()
+    at(page, "settings/model/qwen")
+    page.evaluate("location.hash = '#settings/voice'")
+    question.get_by_role("button", name="取消").click()
+    at(page, "settings/model/qwen")
+    expect(new.get_by_label("名稱")).to_have_value("打到一半")
+    page.go_back()  # the page from before is still there
+    expect(question).to_be_visible()
+    at(page, "settings/about")
+
+
+def test_a_new_model_is_kept_only_when_something_was_typed(server, open_page) -> None:
+    """A dialog that had only been looked at asked when the page was closed, and did not close with a click beside it."""
+    page = open_model(server, open_page, "qwen", allow=("status of 500",))
+    new, asked = page.get_by_role("dialog", name="新增模型"), []
+    page.on("dialog", lambda d: (asked.append(d.type), d.accept()))
+
+    def opened():
+        page.get_by_role("button", name="新增模型").click()
+        new.get_by_role("button", name="OpenAI", exact=True).click()  # a service alone is no work that could be lost
+        return new.get_by_label("名稱")
+
+    opened()
+    page.mouse.click(5, 5)
+    expect(page.locator("dialog")).to_have_count(0)
+    opened()
+    page.goto(f"{server.url}/#chat")
+    at(page, "chat")
+    page.goto(f"{server.url}/#settings/model/qwen")
+    expect(page.get_by_role("button", name="新增模型")).to_be_visible()
+    expect(page.locator("dialog")).to_have_count(0)
+    waiting = held(page, "model-profiles")
+    opened()
+    with page.expect_request("**/api/model-profiles"):
+        new.get_by_role("button", name="建立").click()
+    page.mouse.click(5, 5)  # while it is being made: it would not be said that it failed
+    waiting[0].fulfill(status=500, json={"detail": "磁碟滿了"})
+    expect(new.get_by_role("alert")).to_have_text("操作失敗：磁碟滿了")
+    page.reload()
+    assert asked == []
+    name = opened()
+    name.fill("one-word")
+    page.mouse.click(5, 5)
+    expect(name).to_have_value("one-word")
+    page.reload()
+    assert asked == ["beforeunload"]
+
+
+@pytest.mark.parametrize("part, add, field", [("model/qwen", "新增模型", "API Key"), ("voices/qianwen", "新增聲線", "名稱")])
+def test_escape_asks_before_what_is_typed_for_a_new_one_is_gone(server, open_page, part, add, field) -> None:
+    page = open_model(server, open_page, "qwen")
+    page.goto(f"{server.url}/#settings/{part}")
+    new, question = page.get_by_role("dialog", name=add), page.get_by_role("dialog", name="有未儲存的變更")
+    typed = new.get_by_label(field, exact=True)
+    page.get_by_role("button", name=add).click()
+    expect(new).to_be_visible()
+    page.keyboard.press("Escape")  # nothing was typed: no question
+    expect(page.locator("dialog")).to_have_count(0)  # it is hidden a moment before it is over
+    page.get_by_role("button", name=add).click()
+    typed.fill("打到一半")
+    page.keyboard.press("Escape")
+    expect(question).to_contain_text("關閉後，未儲存的變更將會遺失。")
+    page.keyboard.press("Escape")  # of the question
+    expect(page.locator("dialog")).to_have_count(1)
+    expect(typed).to_have_value("打到一半")
+    expect(typed).to_be_focused()
+    if part == "model/qwen":  # a list above it closes alone
+        page.route("**/api/models/discover", lambda r: r.fulfill(json={"ok": True, "models": []}))
+        new.get_by_role("button", name="選擇").click()
+        expect(page.get_by_role("dialog", name="選擇模型")).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator("dialog")).to_have_count(1)
+        expect(typed).to_have_value("打到一半")
+    typed.press("End")
+    page.keyboard.type("x")
+    page.keyboard.press("Escape")
+    question.get_by_role("button", name="取消").click()
+    expect(page.locator("dialog")).to_have_count(1)
+    expect(typed).to_have_value("打到一半x")
+    page.keyboard.press("Escape")
+    question.get_by_role("button", name="捨棄變更").click()
+    expect(page.locator("dialog")).to_have_count(0)
+    page.get_by_role("button", name=add).click()
+    expect(typed).to_have_value("")
+    typed.fill("打到一半")
+    for _ in range(8):  # after some times in a row the browser closes it without being stopped. No question is left over then
+        page.keyboard.press("Escape")
+        a_moment(page)
+        if not new.count():
+            break
+    expect(page.locator("dialog")).to_have_count(0)
+    page.get_by_role("button", name=add).click()
+    typed.fill("打到一半")
+    new.get_by_role("button", name="取消").click()  # whoever says so is not asked
+    expect(page.locator("dialog")).to_have_count(0)
+
+
+@pytest.mark.parametrize("part, add, field", [("model/qwen", "新增模型", "API Key"), ("voices/qianwen", "新增聲線", "名稱")])
+def test_what_is_typed_for_a_new_one_is_not_lost_without_a_word(server, open_page, part, add, field) -> None:
+    """The button of the browser or of a phone took the dialog away, with everything in it (C-89)."""
+    page = open_model(server, open_page, "qwen")
+    page.goto(f"{server.url}/#settings/{part.replace('qianwen', 'gemini').replace('qwen', 'gemini')}")
+    page.goto(f"{server.url}/#settings/look")
+    page.goto(f"{server.url}/#settings/{part}")
+    new = page.get_by_role("dialog", name=add)
+    question = page.get_by_role("dialog", name="有未儲存的變更")
+    page.get_by_role("button", name=add).click()
+    page.go_back()  # nothing was typed: no question
+    expect(page.get_by_role("heading", name="外觀", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+    page.go_forward()
+    page.get_by_role("button", name=add).click()
+    new.get_by_label(field, exact=True).fill("打到一半")
+    page.go_back()
+    question.get_by_role("button", name="取消").click()
+    expect(question).to_have_count(0)
+    expect(new.get_by_label(field, exact=True)).to_have_value("打到一半")
+    expect(page).to_have_url(f"{server.url}/#settings/{part}")
+
+    page.goto(f"{server.url}/#chat")  # from here it comes back with the page
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.goto(f"{server.url}/#settings/language")  # but not when another part is opened
+    expect(question).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(question).to_have_count(0)
+    expect(new.get_by_label(field, exact=True)).to_have_value("打到一半")
+    expect(page).to_have_url(f"{server.url}/#settings/{part}")
+
+    page.go_back()  # to the conversation: the refused page is not on the way
+    at(page, "chat")
+    page.go_forward()
+    at(page, f"settings/{part}")
+    page.goto(f"{server.url}/#settings/about")
+    expect(question).to_be_visible()
+    page.go_back()  # an answer as well
+    at(page, f"settings/{part}")
+    expect(question).to_have_count(0)
+    expect(new.get_by_label(field, exact=True)).to_have_value("打到一半")
+    page.goto(f"{server.url}/#settings/about")
+    expect(question).to_be_visible()
+    page.goto(f"{server.url}/#chat")  # while the question is open: to the conversation, and nothing is lost there
+    at(page, "chat")
+    expect(page.get_by_placeholder("輸入訊息")).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    a_moment(page)
+    assert page.url.endswith("#chat")
+    page.goto(f"{server.url}/#settings/{part}")
+    expect(new.get_by_label(field, exact=True)).to_have_value("打到一半")
+
+    page.evaluate("location.hash = '#settings/language'")
+    question.get_by_role("button", name="捨棄變更").click()
+    expect(page.get_by_role("heading", name="語言與地區", exact=True)).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    page.goto(f"{server.url}/#settings/{part}")
+    expect(page.get_by_role("button", name=add)).to_be_visible()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+
+
+@pytest.mark.parametrize("part, add, field", [("model", "新增模型", "名稱"), ("voices", "新增聲線", "ID（選填）")])
+def test_one_word_for_a_new_one_is_enough_to_ask(server, open_page, part, add, field) -> None:
+    other = {"model": ("qwen", "gemini"), "voices": ("qianwen", "gemini")}[part]
+    page = open_page(server, f"settings/{part}/{other[0]}")
+    new, question = page.get_by_role("dialog", name=add), page.get_by_role("dialog", name="有未儲存的變更")
+    page.get_by_role("button", name=add).click()
+    if part == "model":  # a service alone is no work that could be lost
+        new.get_by_role("button", name="OpenAI", exact=True).click()
+        page.evaluate("location.hash = '#settings/look'")
+        expect(page.get_by_role("heading", name="外觀", exact=True)).to_be_visible()
+        expect(page.get_by_role("dialog")).to_have_count(0)
+        page.goto(f"{server.url}/#settings/{part}/{other[0]}")
+        page.get_by_role("button", name=add).click()
+    typed = new.get_by_label(field)
+    typed.fill("one-word")
+    page.evaluate(f"location.hash = '#settings/{part}/{other[1]}'")  # the same part, where it stays
+    at(page, f"settings/{part}/{other[1]}")
+    a_moment(page)
+    expect(question).to_have_count(0)
+    page.evaluate("location.hash = '#settings/look'")
+    question.get_by_role("button", name="取消").click()
+    expect(page).to_have_url(f"{server.url}/#settings/{part}/{other[1]}")
+    expect(typed).to_have_value("one-word")
+
+
 def test_leaving_the_own_voice_service_really_clears_it(server, open_page) -> None:
     server.api("/api/model-profiles", {"id": "a", "name": "A", "voice_pipeline": "openai_audio", "voice_base_url": "http://host-a:1/v1", "voice_api_key": "k1", "voice_tts_base_url": "http://host-b:1/v1", "voice_tts_api_key": "k2", "asr_model": "m"})
     page = open_model(server, open_page, "a")
@@ -860,15 +1112,15 @@ def test_a_late_question_does_not_open_over_another_model(server, open_page) -> 
     server.api("/api/model-profiles", {"id": "ds", "name": "DeepSeek"})
     server.api("/api/profiles/qianwen", {"model_profile_id": "ds"})
     page = open_model(server, open_page, "ds")
-    waiting: list = []
-    page.route("**/api/voice-service/switch-impact*", lambda r: waiting.append(r))
+    waiting = held(page, "voice-service/switch-impact*")
     voice, sent = group(page, "語音服務"), requests_of(page)
     voice.get_by_role("radio", name="獨立設定").click()
     voice.get_by_role("combobox", name="服務類型").select_option("openai_audio")
-    save(page)
+    with page.expect_request("**/api/voice-service/switch-impact*"):
+        save(page)
     page.goto(f"{server.url}/#settings/model/qwen")
-    waiting[0].continue_()
-    page.wait_for_timeout(300)
+    answered(page, waiting[0])
+    a_moment(page)
     expect(page.get_by_role("dialog")).to_have_count(0)
     assert sent == []
     page.goto(f"{server.url}/#settings/model/ds")

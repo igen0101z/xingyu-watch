@@ -14,6 +14,9 @@ EN: dict[str, str] = {
     "存取金鑰至少需要 16 個字元": "The access key needs at least 16 characters",
     "在 Docker 中無法清除存取金鑰，請改為產生新的金鑰": "The access key can’t be cleared in Docker. Generate a new one instead.",
     "外網網址格式錯誤，須以 https 或 wss 開頭": "The public address must start with https or wss",
+    # whether there is a newer version
+    "GitHub 傳回錯誤（{code}）": "GitHub returned an error ({code})",
+    "無法連線到 GitHub": "Can’t connect to GitHub",
     # speech and chat model services: {label} is one of the first three
     "語音服務": "the speech service",
     "對話模型": "the chat model",
@@ -227,6 +230,7 @@ EN: dict[str, str] = {
     "不支援的向量提供者：{prov}": "Unsupported embedding service: {prov}",
     "oMLX /embeddings 回傳格式異常": "oMLX sent embeddings in the wrong format",
     "標準 /embeddings 回傳格式異常": "The service sent embeddings in the wrong format",
+    "語意比對服務傳回的結果數量錯誤": "The service sent the wrong number of embeddings",
     # usage
     "尚未設定 DeepSeek API Key": "No DeepSeek API key set",
     "尚未設定 OpenRouter API Key": "No OpenRouter API key set",
@@ -259,6 +263,11 @@ EN: dict[str, str] = {
     "MCP SSE 驗證失敗（HTTP {status_code}）": "The MCP server didn’t accept the key (HTTP {status_code})",
     "MCP SSE 回應未包含有效 JSON-RPC 結果": "The MCP server gave no valid JSON-RPC result",
     "未設定 SearXNG 網址": "No SearXNG URL set",
+    "尚未選擇搜尋服務": "No search service chosen",
+    "尚未設定 API Key": "No API key set",
+    "API Key 錯誤": "Wrong API key",
+    "Tavily 的額度已用完": "Your Tavily credits are used up",
+    "搜尋次數過多，請稍後再試": "Too many searches. Try again later",
     "缺少搜尋關鍵字": "No search terms",
     "SearXNG 回傳 403 Forbidden：請確認 settings.yml 的 search.formats 已加入 json": "SearXNG returned 403 Forbidden. Check that search.formats in settings.yml contains json",
     "連線失敗": "Can’t connect",

@@ -294,7 +294,7 @@ export const VoicesPart = {
           <save-bar :dirty="dirty" :busy="saving" @save="saveAll(false)" @discard="discard" />
         </div>
       </main>
-      <voice-new v-if="adding" @created="onCreated" @close="adding = false" />
+      <voice-new v-if="adding" ref="add" @created="onCreated" @close="adding = false" />
       <voice-pick v-if="picking" :request="voicePickReq" :current="pickingCurrent" :title="W.pickVoiceTitle" @pick="onPickedVoice" @close="picking = ''" />
     </section>`,
 };

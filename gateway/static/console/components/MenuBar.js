@@ -2,7 +2,7 @@
 // Without a watch there is nothing to read, so the corner leads to the page about connecting one.
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "../../vendor/vue.js";
 import { L } from "../lang/index.js";
-import { store, watchNow } from "../store.js";
+import { store, toUpdate, watchNow } from "../store.js";
 
 const TABS = ["home", "chat", "settings"];
 const RING = 2 * Math.PI * 6; // the watch's rim shows how full its battery is
@@ -25,14 +25,14 @@ export const MenuBar = {
     const ring = computed(() => `${((t.value.battery || 0) / 100) * RING} ${RING}`);
     const alive = computed(() => store.watchOn || !!t.value.has_data);
     const tab = computed(() => (TABS.includes(store.page) ? store.page : "settings"));
-    return { L, TABS, store, tab, items: Object.keys(L.nav), open, rail, press, tap, t, show, beat, ring, alive, watchNow };
+    return { L, TABS, store, toUpdate, tab, items: Object.keys(L.nav), open, rail, press, tap, t, show, beat, ring, alive, watchNow };
   },
   template: /* html */ `
     <nav class="rail" :aria-label="L.menu">
       <div ref="rail" :class="['rail-in', { 'is-open': open }]">
         <div class="rail-col">
           <a class="rail-top" href="#home" :aria-label="L.home.title" :title="L.home.title" :aria-current="store.page === 'home' ? 'page' : null" @pointerdown="press" @click="tap"><span><img src="/static/icon-192.png" alt="" /></span><strong>{{ L.app }}<small>{{ L.home.title }}</small></strong></a>
-          <a v-for="id in items" :key="id" class="rail-item" :href="'#' + id" :aria-current="store.page === id ? 'page' : null"><span><icon :name="id" /></span>{{ L.nav[id] }}</a>
+          <a v-for="id in items" :key="id" class="rail-item" :href="'#' + id" :aria-current="store.page === id ? 'page' : null"><span><icon :name="id" /><i v-if="id === 'settings' && toUpdate" class="new-dot" role="img" :aria-label="L.settings.aboutPage.waiting"></i></span>{{ L.nav[id] }}</a>
           <dl v-if="alive" class="rail-watch" :aria-label="L.watch.title" :title="L.watch[watchNow]">
             <div><dt>{{ L.watch.heart }}</dt><dd><span :class="['heart', { 'is-beating': t.heart_rate }]" :style="beat"><icon name="heart" :size="21" /></span>{{ show(t.heart_rate) }}</dd></div>
             <div><dt>{{ L.watch.steps }}</dt><dd><span class="steps"><icon name="steps" :size="21" /></span>{{ show(t.steps) }}</dd></div>
@@ -47,6 +47,6 @@ export const MenuBar = {
       </div>
     </nav>
     <nav class="tabs" :aria-label="L.menu">
-      <a v-for="id in TABS" :key="id" :href="'#' + id" :aria-current="tab === id ? 'page' : null"><icon :name="id" />{{ L.nav[id] || L.home.title }}</a>
+      <a v-for="id in TABS" :key="id" :href="'#' + id" :aria-current="tab === id ? 'page' : null"><span><icon :name="id" /><i v-if="id === 'settings' && toUpdate" class="new-dot" role="img" :aria-label="L.settings.aboutPage.waiting"></i></span>{{ L.nav[id] || L.home.title }}</a>
     </nav>`,
 };

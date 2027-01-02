@@ -261,9 +261,10 @@ def test_the_english_pages_have_no_chinese_words(server, open_page, size) -> Non
         server.api(f"/api/model-profiles/{m['id']}", {"name": m["id"]})
     for v in server.api("/api/voice-profiles")["voice_profiles"]:
         server.api(f"/api/voice-profiles/{v['id']}", {"name": v["id"]})
+    server.api("/api/config", {"search_service": "tavily"})
     page = open_page(server, "home", size, allow=("Failed to load resource",))
-    for where in ("home", "chat", "memory", "memory/settings", "tools", "character/qianwen", "settings", "settings/model/deepseek", "settings/voice",
-                  "settings/voices/qianwen", "settings/network", "settings/language", "settings/look"):
+    for where in ("home", "chat", "memory", "memory/settings", "tools", "character/qianwen", "settings", "settings/model/deepseek", "settings/search", "settings/voice",
+                  "settings/voices/qianwen", "settings/network", "settings/language", "settings/look", "settings/about"):
         page.goto(f"{server.url}/#{where}")
         if where == "memory/settings":  # it has no address of its own
             page.get_by_role("button", name="Memory settings").click()
@@ -278,6 +279,16 @@ def test_the_english_pages_have_no_chinese_words(server, open_page, size) -> Non
     # The drawing and its layers have names of their own, such as "side hair (胸前麻花辮與側髮)"
     left = [re.sub(r"千問|\([^)]*\)", "", text) for text in page.frames[-1].evaluate(CHINESE)]
     assert [text for text in left if re.search("[\u3400-\u9fff]", text)] == []
+
+
+def test_no_language_lacks_a_word(server, open_page) -> None:
+    page = open_page(server, "settings")
+    names = page.evaluate("""async () => {
+        const names = (o, at = "") => Object.entries(o).flatMap(([k, v]) => (v && typeof v === "object" && !Array.isArray(v) ? names(v, `${at}${k}.`) : [`${at}${k}`]));
+        return Promise.all(["zh-TW", "en", "zh-CN"].map(async (l) => { const m = await import(`/static/console/lang/${l}.js`); return names(m.default ?? Object.values(m)[0]).sort(); }));
+    }""")
+    assert len(names[0]) > 500
+    assert set(names[0]) ^ set(names[1]) == set() == set(names[0]) ^ set(names[2])
 
 
 def test_the_time_zone_of_the_first_browser(make_server, open_page) -> None:

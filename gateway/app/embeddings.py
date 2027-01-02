@@ -124,6 +124,16 @@ def batch_cosine_similarities(query_blob: bytes, candidate_blobs: list[bytes]) -
     return [cosine_similarity_blobs(query_blob, b) for b in candidate_blobs]
 
 
+def _in_order(data: list[Any]) -> list[list[float]]:
+    """They are numbered, and can come in any order. With a number that is missing or comes twice, a text would get the meaning
+    of another one. Without numbers, or when all of them are 0, they are in the order of the texts."""
+    found = [item for item in data if isinstance(item, dict) and isinstance(item.get("embedding"), list)]
+    numbers = [int(item.get("index", 0)) for item in found]
+    if any(numbers) and sorted(numbers) != list(range(len(found))):
+        raise RuntimeError(tr("語意比對服務傳回的結果數量錯誤"))
+    return [item["embedding"] for _, item in sorted(zip(numbers, found), key=lambda pair: pair[0])]
+
+
 class EmbeddingClient:
     """Async embedding client supporting Mac oMLX, standard OpenAI-compatible `/v1/embeddings` (e.g. Ollama), and Gemini API."""
 
@@ -198,6 +208,8 @@ class EmbeddingClient:
                 vecs = await self._embed_gemini(inputs, s, timeout=timeout)
             else:
                 return [None] * len(texts), model_key
+            if vecs and len(vecs) != len(inputs):  # nobody can say which text has none
+                raise RuntimeError(tr("語意比對服務傳回的結果數量錯誤"))
         except Exception as exc:
             logger.warning("Embedding (%s) skipped: %s", model_key, what_failed(exc))
             if failures is not None:
@@ -248,12 +260,7 @@ class EmbeddingClient:
         data = payload.get("data") or []
         if not isinstance(data, list):
             raise RuntimeError(tr("oMLX /embeddings 回傳格式異常"))
-        # OpenAI spec allows out-of-order data items indexed by `index`
-        ordered = sorted(
-            [item for item in data if isinstance(item, dict) and isinstance(item.get("embedding"), list)],
-            key=lambda item: int(item.get("index", 0)),
-        )
-        return [item["embedding"] for item in ordered]
+        return _in_order(data)
 
     async def _embed_openai_compat(
         self,
@@ -286,11 +293,7 @@ class EmbeddingClient:
         data = payload.get("data") or []
         if not isinstance(data, list):
             raise RuntimeError(tr("標準 /embeddings 回傳格式異常"))
-        ordered = sorted(
-            [item for item in data if isinstance(item, dict) and isinstance(item.get("embedding"), list)],
-            key=lambda item: int(item.get("index", 0)),
-        )
-        return [item["embedding"] for item in ordered]
+        return _in_order(data)
 
     async def _embed_gemini(
         self,

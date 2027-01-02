@@ -240,6 +240,7 @@ export function createRigList({ slot, icon, show, toast }) {
     has: (id) => !!rigs[id],
     first: () => ids()[0] || "",
     builtin: (id) => !!rigs[id]?.builtin,
+    version: (id) => rigs[id]?.version,
     pick(id) { now = id; draw(); },
     /** The colour of whoever stands on the watch with it, for the preview */
     colour(id) { const users = usersOf(id); return (users.find((p) => p.id === activeId) || users[0])?.theme_color; },

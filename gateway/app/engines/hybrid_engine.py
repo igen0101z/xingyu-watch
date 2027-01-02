@@ -32,12 +32,10 @@ from ..model_profiles import (
 from ..profiles import ProfileManager, annotate_user_message_with_time, build_effective_system_prompt
 from ..protocol import pcm16_to_wav_bytes
 from ..storage import key_in_use, what_failed
-from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
+from ..usage_billing import AnswerUsage, estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
-    GEMINI_SEARXNG_TOOL,
     LOCAL_WEB_SEARCH_HINT,
-    execute_searxng_tool_call,
-    normalize_searxng_url,
+    WebSearch,
     parse_web_search_args,
 )
 from .base import (
@@ -176,10 +174,10 @@ class HybridEngine(VoiceEngine):
                 if active_prof and active_prof.system_prompt.strip()
                 else s.bot_system_prompt
             )
-        searxng_url = normalize_searxng_url(s.searxng_base_url)
+        web_search = WebSearch(s)
         search_mode = active_mp.resolved_search_mode() if mp_is_gemini else ("native" if s.gemini_enable_search else "off")
         use_native_search = search_mode == "native"
-        use_searxng_search = (search_mode == "searxng") and bool(searxng_url)
+        use_search_service = (search_mode == "searxng") and web_search.ready
         mcp_tools = (
             self._mcp_mgr.get_tools_for_profile(
                 active_prof.id if active_prof else None,
@@ -189,7 +187,7 @@ class HybridEngine(VoiceEngine):
             else []
         )
         mcp_tool_names = {t.full_name for t in mcp_tools}
-        enable_search = use_native_search or use_searxng_search
+        enable_search = use_native_search or use_search_service
         thinking_pref = getattr(active_mp, "llm_thinking_level", "auto_min") if mp_is_gemini else "auto_min"
         thinking_level, max_output_tokens = resolve_thinking_config(model_name, thinking_pref)
         if mp_is_gemini and getattr(active_mp, "llm_max_tokens", 0):
@@ -198,7 +196,7 @@ class HybridEngine(VoiceEngine):
             max_output_tokens = max(max_output_tokens, 512)
         context_turns = max(4, min(30, int(getattr(active_mp, "llm_context_turns", 12)))) if mp_is_gemini else 12
 
-        if use_searxng_search and "web_search" not in sys_prompt and "即時聯網" not in sys_prompt:
+        if use_search_service and "web_search" not in sys_prompt and "即時聯網" not in sys_prompt:
             sys_prompt = before_the_rules(sys_prompt, fitting(LOCAL_WEB_SEARCH_HINT, speech))
         if mcp_tools:
             sys_prompt = inject_mcp_prompt_hint_into_text(sys_prompt, mcp_tools)
@@ -230,13 +228,32 @@ class HybridEngine(VoiceEngine):
                 effective_history, effective_input = for_model(history_messages, speech), input_payload
             steps = build_stateless_steps(effective_history, effective_input, max_history_messages=context_turns * 2)
             search_calls = 0
-            server_in_tokens = 0
-            server_out_tokens = 0
-            has_server_usage = False
+            used = AnswerUsage()
+            recording = 0 if isinstance(effective_input, str) else 120  # tokens, about
             stop_reason, refused = "", False
-            has_client_tools = use_searxng_search or bool(mcp_tools)
+            has_client_tools = use_search_service or bool(mcp_tools)
             max_tool_rounds = 2 if has_client_tools else 0
             gem_mcp_tools = format_mcp_tools_gemini(mcp_tools)
+
+            def _build_usage(final_text: str, *, stopped: bool = False) -> dict[str, Any]:
+                if stopped:
+                    in_tok, out_tok, estimated = used.when_stopped()
+                elif used.known:
+                    in_tok, out_tok, estimated = used.input_tokens, used.output_tokens, False
+                else:
+                    in_tok = estimate_tokens_for_text(sys_prompt) + estimate_messages_tokens(effective_history)
+                    in_tok += recording or estimate_tokens_for_text(effective_input)
+                    out_tok, estimated = estimate_tokens_for_text(final_text), True
+                return {
+                    "model_profile_id": active_mp.id if active_mp is not None else "gemini",
+                    "provider": "gemini",
+                    "model": model_name,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "search_calls": max(search_calls, 1 if search_invoked else 0),
+                    "cost_usd": 0.0,
+                    "estimated": estimated,
+                }
 
             for round_idx in range(max_tool_rounds + 1):
                 stop_reason = ""
@@ -256,8 +273,8 @@ class HybridEngine(VoiceEngine):
                 round_tools: list[dict[str, Any]] = []
                 if use_native_search:
                     round_tools.append({"type": "google_search"})
-                elif use_searxng_search and round_idx < max_tool_rounds:
-                    round_tools.append(dict(GEMINI_SEARXNG_TOOL))
+                elif use_search_service and round_idx < max_tool_rounds:
+                    round_tools.append(web_search.tool("gemini"))
                 if gem_mcp_tools and round_idx < max_tool_rounds:
                     round_tools.extend(gem_mcp_tools)
                 if round_tools:
@@ -311,6 +328,8 @@ class HybridEngine(VoiceEngine):
                         raise LLMHTTPError(code, msg_str, content_type="application/json", model=model_name) from api_exc
                     raise
                 complete = False
+                used.taken([{"content": sys_prompt}, *steps], besides=recording)
+                pipeline.usage_builder = _build_usage
                 async for event in stream:
                     ev_type = getattr(event, "event_type", "")
                     if ev_type == "error":
@@ -360,6 +379,7 @@ class HybridEngine(VoiceEngine):
                         elif step_type == "model_output" and not fn_calls:
                             for item in getattr(step, "content", None) or []:
                                 if getattr(item, "type", None) == "text" and getattr(item, "text", None):
+                                    used.wrote(item.text)
                                     if not await pipeline.feed(item.text):
                                         break
                             if pipeline.repetition_tripped:
@@ -368,6 +388,7 @@ class HybridEngine(VoiceEngine):
                         delta = getattr(event, "delta", None)
                         step_idx = getattr(event, "index", None)
                         d_type = getattr(delta, "type", None) if delta else None
+                        used.wrote(getattr(delta, "text", None), getattr(delta, "arguments", None))
                         if d_type == "text" and getattr(delta, "text", None) and not fn_calls:
                             if not await pipeline.feed(delta.text):
                                 break
@@ -400,10 +421,7 @@ class HybridEngine(VoiceEngine):
                         if u_obj is not None:
                             in_t = int(getattr(u_obj, "total_input_tokens", 0) or getattr(u_obj, "input_tokens", 0) or 0)
                             out_t = int(getattr(u_obj, "total_output_tokens", 0) or getattr(u_obj, "output_tokens", 0) or 0)
-                            if in_t or out_t:
-                                server_in_tokens += in_t
-                                server_out_tokens += out_t
-                                has_server_usage = True
+                            used.reported(in_t, out_t)
                         # Capture ALL completed model steps (including thought + signature + function_call) verbatim!
                         for st in getattr(inter, "steps", None) or []:
                             ser = _serialize_step(st)
@@ -474,15 +492,11 @@ class HybridEngine(VoiceEngine):
                     eff_args: Any = fc["arguments"] if fc["arguments"] else fc["raw_args"]
                     q_s, tr_s = parse_web_search_args(eff_args)
                     norm_args = fc["arguments"] or ({"query": q_s, **({"time_range": tr_s} if tr_s else {})} if q_s else {})
-                    if fc["name"] == "web_search" and use_searxng_search:
+                    if fc["name"] == "web_search" and use_search_service:
                         search_invoked = True
                         search_calls += 1
                         await callbacks.on_subtitle(tr("🔍 正在搜尋即時資訊..."), False, False)
-                        q_str, res_txt = await execute_searxng_tool_call(
-                            searxng_url,
-                            norm_args,
-                            max_results=s.searxng_max_results,
-                        )
+                        q_str, res_txt = await web_search.answer(norm_args)
                         if q_str:
                             await callbacks.on_subtitle(tr("🔍 正在搜尋：{what}...", what=q_str[:24]), False, False)
                     elif fc["name"] in mcp_tool_names and self._mcp_mgr is not None:
@@ -508,27 +522,8 @@ class HybridEngine(VoiceEngine):
 
             llm_sec = time.perf_counter() - pipeline.start_time
 
-            def _build_usage(final_text: str) -> dict[str, Any]:
-                est_in = estimate_tokens_for_text(sys_prompt) + estimate_messages_tokens(effective_history)
-                if isinstance(effective_input, str):
-                    est_in += estimate_tokens_for_text(effective_input)
-                else:
-                    est_in += 120
-                in_tok = server_in_tokens if has_server_usage else est_in
-                out_tok = server_out_tokens if has_server_usage else estimate_tokens_for_text(final_text)
-                return {
-                    "model_profile_id": active_mp.id if active_mp is not None else "gemini",
-                    "provider": "gemini",
-                    "model": model_name,
-                    "input_tokens": in_tok,
-                    "output_tokens": out_tok,
-                    "search_calls": max(search_calls, 1 if search_invoked else 0),
-                    "cost_usd": 0.0,
-                    "estimated": not has_server_usage,
-                }
-
             # nothing is estimated for a question that was refused at once
-            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not used.known
             result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=bool(fn_calls))
             logger.info(
                 "Hybrid latency | model=%s thinking=%s search=%s stop=%s | ASR=%.2fs | TTFT=%.2fs | LLM=%.2fs | FirstAudio=%.2fs",

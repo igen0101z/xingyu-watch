@@ -67,11 +67,10 @@ if ((Test-Path ".venv") -and ((Test-Speech $Used) -or (Test-Speech $Port))) {
     exit 1
 }
 
-# misaki, which turns text into sounds, supports Python 3.10 to 3.12. The one of the Gateway usually fits.
+# Any Python can read the list. Without one, as before the first start of XingYu, the list is shorter.
 $Python = $null
 foreach ($candidate in (Join-Path $RepoDir "gateway\.venv\Scripts\python.exe"), "python") {
-    $version = Get-PythonVersion $candidate
-    if ($version -ge [version]"3.10" -and $version -lt [version]"3.13") { $Python = $candidate; break }
+    if ((Get-PythonVersion $candidate) -ge [version]"3.10") { $Python = $candidate; break }
 }
 
 if ($Python) {
@@ -79,8 +78,10 @@ if ($Python) {
     Stop-WhenFailed "Reading the list of the models"
 } else {
     Write-Host "Components to install: $Wanted. Where they come from is in voice-cpu\README.md."
-    Write-Host "  Python 3.11: about 45 MB, into this folder only"
 }
+# The newest that misaki supports, which turns text into sounds
+$Needed = "3.12.16"
+if ((Get-VenvVersion $VoiceDir) -ne $Needed) { Write-Host "  Python ${Needed}: about 40 MB, into this folder only" }
 Write-Host "  Python packages: about 160 MB to download, 660 MB once installed"
 $HasCpp = Test-CppRuntime
 if (-not $HasCpp) { Write-Host "  Microsoft Visual C++ Runtime: about 19 MB, for the whole computer. Windows asks for permission" }
@@ -98,22 +99,9 @@ if (-not $HasCpp) {
     Install-CppRuntime
 }
 
+Write-Host "[voice-cpu] Installing Python and its packages (CPU only, without PyTorch)..." -ForegroundColor Cyan
+Update-Venv $VoiceDir $Needed "3.11"
 $VenvPython = Join-Path $VoiceDir ".venv\Scripts\python.exe"
-$Now = if (Test-Path -LiteralPath $VenvPython) { Get-PythonVersion $VenvPython } else { $null }
-if (-not $Now -or -not (Test-Pip $VenvPython)) {
-    Write-Host "[voice-cpu] Creating the Python virtual environment (.venv)..." -ForegroundColor Cyan
-    if (Test-Path ".venv") { Remove-Item -Recurse -Force ".venv" }
-    if ($Python) {
-        & $Python -m venv .venv
-        Stop-WhenFailed "Creating the virtual environment"
-    } else {
-        New-VenvWithPython $VoiceDir
-    }
-}
-
-Write-Host "[voice-cpu] Installing the Python packages (CPU only, without PyTorch)..." -ForegroundColor Cyan
-& $VenvPython -m pip install -q --disable-pip-version-check -r requirements.txt
-Stop-WhenFailed "Installing the Python packages"
 & $VenvPython -c "import onnxruntime, sherpa_onnx, mojimoji"  # before the long download of the models
 Stop-WhenFailed "Loading the Python packages"
 

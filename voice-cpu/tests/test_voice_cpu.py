@@ -8,6 +8,7 @@ import sys
 import tarfile
 import wave
 from http.client import BadStatusLine
+from importlib import metadata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +16,9 @@ from typing import Any
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+from packaging.utils import canonicalize_name
 
 from app.catalog import (
     build_catalog,
@@ -34,6 +38,7 @@ from app.engines import (
     OnnxVoiceBackend,
     SynthesisResult,
     TranscriptionResult,
+    _KokoroHolder,
     _SenseVoiceHolder,
     classify_voice_metadata,
     detect_target_language,
@@ -42,6 +47,31 @@ from app.engines import (
     resolve_voice_for_model,
 )
 from app.main import create_app
+
+
+@pytest.mark.parametrize("python", ["3.12", "3.11"])
+def test_what_a_package_needs_is_in_the_list_too(python: str) -> None:
+    """Otherwise everybody gets the newest one of that, and not what was tested. The tests of the Gateway look at this list as well, but
+    what a package needs is only known where it is installed, in the very same version. An installation from before can have Python 3.11."""
+    asked = []
+    for name in ("requirements.in", "requirements.txt"):
+        text = (Path(__file__).parents[1] / name).read_text(encoding="utf-8")
+        asked += [Requirement(line) for line in text.splitlines() if line and not line.startswith("#")]
+    env = {"python_version": python, "python_full_version": f"{python}.0", "extra": ""}
+    exact = {canonicalize_name(one.name): str(one.specifier)[2:] for one in asked if str(one.specifier).startswith("==") and (one.marker is None or one.marker.evaluate(env))}
+    for who in asked:  # it grows
+        try:
+            here = metadata.distribution(who.name)
+        except metadata.PackageNotFoundError:
+            continue
+        if here.version != exact.get(canonicalize_name(who.name)):
+            continue
+        assert SpecifierSet(here.metadata.get("Requires-Python") or "").contains(env["python_full_version"]), f"{who.name} cannot be installed with it"
+        for one in map(Requirement, here.requires or []):
+            if one.marker is None or any(one.marker.evaluate({**env, "extra": extra}) for extra in ("", *who.extras)):
+                assert (needed := canonicalize_name(one.name)) in exact and one.specifier.contains(exact[needed], prereleases=True), f"{who.name} needs {one}"
+                if one.extras and one not in asked:
+                    asked.append(one)
 
 
 def _make_sine_wav(freq: float = 440.0, dur_sec: float = 0.25, sr: int = 16000) -> bytes:
@@ -223,6 +253,36 @@ def test_catalog_metadata_sizes_checksums_and_licenses() -> None:
         parse_components("unknown_part")
 
 
+@pytest.mark.parametrize("machine, usual", [("x86_64", "fp16"), ("AMD64", "fp16"), ("aarch64", "fp32"), ("arm64", "fp32"), ("ARM64", "fp32")])
+def test_on_arm_the_full_models_are_the_usual_ones(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path, machine: str, usual: str) -> None:
+    """ARM computes in half precision, and many sentences then have no sound (C-86)."""
+    monkeypatch.setattr("platform.machine", lambda: machine)
+    for chosen, used in ((None, usual), ("", usual), ("nonsense", usual), ("fp16", "fp16"), ("FP32", "fp32")):
+        monkeypatch.delenv("VOICE_CPU_KOKORO_VARIANT", raising=False) if chosen is None else monkeypatch.setenv("VOICE_CPU_KOKORO_VARIANT", chosen)
+        assert VoiceCpuSettings.from_env().kokoro_variant == used
+    downloads: list[str] = []
+    monkeypatch.setattr("app.catalog.install_components", lambda *_, kokoro_variant: downloads.append(kokoro_variant))
+    for command in (["plan"], ["install", "--components", "ja", "--models-dir", str(tmp_path), "--yes"]):  # Docker asks for the second one
+        capsys.readouterr()
+        assert catalog_main(command) == 0 and f"Kokoro precision: {usual}" in capsys.readouterr().out
+    assert downloads == [usual] and "KOKORO_VARIANT" not in (Path(__file__).parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert catalog_main(["status", "--models-dir", str(tmp_path)]) == 0
+    assert (f'"download_bytes": {build_catalog(usual)["ja"].total_download_bytes}') in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("variant, end", [("fp16", ".fp16.onnx"), ("fp32", ".onnx")])
+def test_with_both_sizes_there_the_one_that_was_chosen_speaks(tmp_path: Path, variant: str, end: str) -> None:
+    """Who had the half-sized models on ARM gets the full ones next to them."""
+    for name in ("kokoro-v1.1-zh/kokoro-v1.1-zh", "kokoro-v1.0/kokoro-v1.0"):
+        for model in (f"{name}.onnx", f"{name}.fp16.onnx"):
+            (tmp_path / model).parent.mkdir(exist_ok=True)
+            (tmp_path / model).touch()
+    for name in ("kokoro-v1.1-zh/voices-v1.1-zh.bin", "kokoro-v1.1-zh/config.json", "kokoro-v1.0/voices-v1.0.bin"):
+        (tmp_path / name).touch()
+    backend = OnnxVoiceBackend(VoiceCpuSettings(models_dir=tmp_path, kokoro_variant=variant))
+    assert backend._zh and backend._ja and [b.paths["model"].name for b in (backend._zh, backend._ja)] == [f"kokoro-v1.1-zh{end}", f"kokoro-v1.0{end}"]
+
+
 def test_install_verifies_sha256_extracts_safely_and_uninstall_cleans_up(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -348,6 +408,20 @@ def test_install_verifies_sha256_extracts_safely_and_uninstall_cleans_up(
     assert not models_dir.exists()
 
 
+def test_it_can_be_unpacked_with_an_older_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Python 3.11.2 of Debian 12 has no filters. It is still used while the new one cannot be downloaded (C-88)."""
+    from app.catalog import _safe_extract_tar_bz2
+
+    archive = tmp_path / "a.tar.bz2"
+    with tarfile.open(archive, "w:bz2") as tf:
+        tf.addfile(tarfile.TarInfo("model/tokens.txt"))
+    unpack = tarfile.TarFile.extractall
+    monkeypatch.setattr(tarfile.TarFile, "extractall", lambda self, path: unpack(self, path))
+    monkeypatch.delattr(tarfile, "data_filter", raising=False)
+    _safe_extract_tar_bz2(archive, tmp_path)
+    assert (tmp_path / "model/tokens.txt").exists()
+
+
 def test_safe_extract_rejects_path_traversal(tmp_path: Path) -> None:
     from app.catalog import _safe_extract_tar_bz2
 
@@ -392,6 +466,27 @@ def test_a_character_that_speaks_english(tmp_path: Path) -> None:
     assert spoke == [("zh", "zf_002")]
     with pytest.raises(InvalidVoiceError):
         backend.synthesize("Good morning!", voice="nobody", language_hint="en")
+
+
+@pytest.mark.parametrize("gives", [ValueError("zero-size array to reduction operation maximum which has no identity"), np.zeros(0, dtype=np.float32)])
+def test_a_model_that_gives_no_sound_is_not_the_fault_of_the_text(tmp_path: Path, caplog: pytest.LogCaptureFixture, gives: Any) -> None:
+    """Both come from a sound that is no number. It was a 400 that said nothing in the log, or a file without any sound."""
+    def create(*_: Any, **__: Any) -> tuple[Any, int]:
+        if isinstance(gives, Exception):
+            raise gives
+        return gives, KOKORO_SAMPLE_RATE
+
+    holder = _KokoroHolder("ja", "kokoro-v1.0", {"model": tmp_path / "kokoro-v1.0.fp16.onnx"}, 1)
+    holder._kokoro = SimpleNamespace(tokenizer=SimpleNamespace(known=lambda text: text), create=create)
+    holder._to_phonemes = lambda text: text
+    holder._voices_cache = ["jf_alpha"]
+    backend = OnnxVoiceBackend(VoiceCpuSettings(models_dir=tmp_path))
+    backend._ja = holder
+    with TestClient(create_app(settings=VoiceCpuSettings(models_dir=tmp_path), backend=backend)) as service:
+        said = service.post("/v1/audio/speech", json={"input": "こんにちは", "voice": "jf_alpha"})
+        assert said.status_code == 500 and "kokoro-v1.0.fp16.onnx gave no sound" in said.json()["detail"] and "fp32" in said.json()["detail"]
+        assert "gave no sound" in caplog.text and (not isinstance(gives, Exception) or str(gives) in caplog.text)  # and why
+        assert service.post("/v1/audio/speech", json={"input": "……", "voice": "jf_alpha"}).status_code == 400
 
 
 def test_language_detection_and_voice_resolution() -> None:

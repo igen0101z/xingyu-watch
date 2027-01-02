@@ -2,6 +2,8 @@
 # With speech on this host's CPU: docker compose --profile voice-cpu up -d (downloads about 572 MB of models the first time)
 #   For fewer languages, add VOICE_CPU_COMPONENTS=asr,zh to .env in this folder (choose from asr, zh, ja)
 #   Then choose "The Gateway's host (CPU)" in Settings → Speech
+# With a web search of your own: docker compose --profile searxng up -d (downloads about 104 MB)
+#   Then choose SearXNG in Settings → Web search and select Detect
 services:
   watchbot-gateway:
     build: ./gateway
@@ -15,6 +17,7 @@ services:
       - TZ=${TZ:-Asia/Taipei}
       - WATCHBOT_ACCESS_TOKEN=${WATCHBOT_ACCESS_TOKEN:-}
       - WATCHBOT_ALLOW_WEB_STDIO_MCP=${WATCHBOT_ALLOW_WEB_STDIO_MCP:-0}
+      - UPDATE_CHECK_ENABLED=${UPDATE_CHECK_ENABLED:-1}
     extra_hosts:
       - "host.docker.internal:host-gateway"  # to reach models on the host, such as Ollama; Linux needs this line
 
@@ -28,8 +31,21 @@ services:
     environment:
       - TZ=${TZ:-Asia/Taipei}
       - VOICE_CPU_COMPONENTS=${VOICE_CPU_COMPONENTS:-asr,zh,ja}
-      - VOICE_CPU_KOKORO_VARIANT=${VOICE_CPU_KOKORO_VARIANT:-fp16}
+      - VOICE_CPU_KOKORO_VARIANT=${VOICE_CPU_KOKORO_VARIANT:-}
       - VOICE_CPU_THREADS=${VOICE_CPU_THREADS:-4}
+
+  searxng:
+    image: docker.io/searxng/searxng:latest  # not a fixed version: an old one stops finding things when the search engines change
+    container_name: watchbot-searxng
+    profiles: ["searxng"]
+    restart: unless-stopped
+    volumes:
+      - ./searxng:/etc/searxng:ro
+    tmpfs: /var/cache/searxng
+    environment:
+      - GRANIAN_HOST=0.0.0.0  # it listens on IPv6 otherwise, which some hosts have turned off
+    # It does not start without a secret. This makes a new one each time, so nobody has to
+    entrypoint: ["/bin/sh", "-c", "export SEARXNG_SECRET=$$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n'); exec /usr/local/searxng/entrypoint.sh"]
 
 volumes:
   voice-cpu-models:

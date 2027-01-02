@@ -24,6 +24,7 @@ EngineMode = Literal["omlx", "gemini_live", "hybrid", "openai_compat", "anthropi
 MemoryExtractProvider = Literal["auto", "omlx", "gemini"]
 MemoryEmbeddingProvider = Literal["omlx", "openai_compat", "gemini", "none"]
 MemoryRetrievalMode = Literal["hybrid", "recent"]
+SearchService = Literal["none", "tavily", "searxng"]
 SharedVoiceProvider = Literal["none", "omlx", "vllm_omni", "sglang_omni", "openai_audio"]
 
 GATEWAY_DIR = Path(__file__).resolve().parent.parent
@@ -125,7 +126,9 @@ class GatewaySettings(BaseSettings):
     gemini_voice_name: str = "Aoede"
     gemini_enable_search: bool = True
 
-    # Local model web search (SearXNG JSON API)
+    # Web search for all models, besides what some of them have built in
+    search_service: SearchService | Literal[""] = ""  # empty until one is chosen, see `search_service_now`
+    tavily_api_key: str = ""
     searxng_base_url: str = ""
     searxng_max_results: int = 5
 
@@ -161,6 +164,9 @@ class GatewaySettings(BaseSettings):
     home_without_voice: bool = False
     home_without_watch: bool = False
 
+    # Ask GitHub once a day whether there is a newer version (C-79)
+    update_check_enabled: bool = True
+
     # Persona
     bot_name: str = "小光"
     bot_language: str = "繁體中文"
@@ -170,6 +176,11 @@ class GatewaySettings(BaseSettings):
         "每次回覆開頭請附帶一個情緒標籤，從 [neutral]、[happy]、[shy]、[excited]、[thinking]、[surprised] 中選一個最符合語氣的標籤，"
         "例如：[happy] 今天天氣超好喔！"
     )
+
+    @property
+    def search_service_now(self) -> SearchService:
+        """The one that counts. Before C-40 there was only SearXNG, and its address was all there was to set."""
+        return self.search_service or ("searxng" if self.searxng_base_url.strip() else "none")
 
 
 class RuntimeConfigUpdate(BaseModel):
@@ -225,6 +236,8 @@ class RuntimeConfigUpdate(BaseModel):
     gemini_text_model: str | None = None
     gemini_voice_name: str | None = None
     gemini_enable_search: bool | None = None
+    search_service: SearchService | Literal[""] | None = None  # empty: as if none had been chosen
+    tavily_api_key: str | None = None
     searxng_base_url: str | None = None
     searxng_max_results: int | None = Field(default=None, ge=1, le=10)
     memory_enabled: bool | None = None
@@ -247,6 +260,7 @@ class RuntimeConfigUpdate(BaseModel):
     affection_enabled: bool | None = None
     affection_allow_decrease: bool | None = None
     affection_pet_voice_enabled: bool | None = None
+    update_check_enabled: bool | None = None
     home_without_voice: bool | None = None
     home_without_watch: bool | None = None
     bot_name: str | None = None
@@ -457,6 +471,7 @@ class ConfigManager:
                 updates["memory_extract_model_profile_id"] = ""
         secret_keys = (
             "gemini_api_key",
+            "tavily_api_key",
             "watchbot_access_token",
             "omlx_api_key",
             "memory_embedding_api_key",
@@ -504,6 +519,9 @@ class ConfigManager:
         has_key = bool(data.get("gemini_api_key"))
         data["gemini_api_key_set"] = has_key
         data["gemini_api_key"] = "***" if has_key else ""
+        data["search_service_now"] = self.settings.search_service_now
+        data["tavily_api_key_set"] = bool(self.settings.tavily_api_key.strip())
+        data["tavily_api_key"] = "***" if data["tavily_api_key_set"] else ""
         omlx_key = (data.get("omlx_api_key") or "").strip()
         has_omlx_key = bool(omlx_key and omlx_key != "not-needed")
         data["omlx_api_key_set"] = has_omlx_key

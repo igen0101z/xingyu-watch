@@ -20,6 +20,11 @@
 .rail-item > span { flex: 0 0 60px; display: grid; place-items: center; }
 .rail-item:hover { color: var(--text); }
 .rail-item[aria-current] { background: var(--sel); color: var(--on-sel); font-weight: 700; }
+/* There is something to update (C-79). The ring has the colour of what is behind it. */
+.rail-item > span, .tabs a > span { position: relative; }
+.new-dot { position: absolute; top: -2px; right: -2px; width: 9px; height: 9px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 0 2px var(--behind, var(--field)); }
+.rail-item .new-dot { --behind: var(--rail); right: 16px; }
+.rail-item[aria-current] .new-dot { --behind: var(--sel); }
 .rail-watch { display: grid; gap: 15px; margin-top: auto; }
 .rail-watch::before { content: ""; width: 40px; height: 1px; margin: 0 0 3px 20px; background: var(--line); }
 .rail-watch div { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; }
@@ -88,6 +93,7 @@
   .tabs { grid-row: 2; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 7px calc(24px + env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) calc(24px + env(safe-area-inset-left, 0px)); border-top: 1px solid var(--edge); border-radius: 26px 26px 0 0; background: var(--field); --edge: color-mix(in srgb, var(--text) 10%, transparent); }
   .on-chat .tabs { padding-top: 0; border-top: 0; border-radius: 0; }
   .tabs a { display: grid; justify-items: center; gap: 2px; padding: 6px 0; color: var(--sub); font-size: 12px; }
+  .tabs a > span { display: grid; }
   .tabs a[aria-current] { color: var(--on-sel); font-weight: 700; }
   .page { display: flex; flex-direction: column; }
   .list { position: relative; flex: none; padding: calc(14px + var(--top)) 0 10px; overflow: visible; }

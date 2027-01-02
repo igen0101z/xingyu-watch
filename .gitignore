@@ -59,6 +59,7 @@ voice-cpu/.python/
 voice-cpu/.uv/
 voice-cpu/models/
 .venv/
+.venv-before/
 venv/
 __pycache__/
 *.py[cod]

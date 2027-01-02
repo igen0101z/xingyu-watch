@@ -7,6 +7,7 @@ import pytest
 
 from .conftest import SIZES
 from .fake_ai import FakeAI
+from .test_new_console_models import a_moment, worked_with
 
 sync_api = pytest.importorskip("playwright.sync_api")
 expect = sync_api.expect
@@ -151,6 +152,83 @@ def test_a_model_that_is_away_can_be_asked_again(server, ai, open_page) -> None:
     says(page, "模型尚未設定完成")
     page.get_by_role("link", name="模型設定").click()
     expect(page.get_by_role("heading", name="Gemini", exact=True)).to_be_visible()
+
+
+def test_a_check_that_fails_can_be_done_again(server, ai, open_page) -> None:
+    """The window of the app can be open before the Gateway is ready. It went on saying that it was checking."""
+    server.api("/api/config", {"shared_voice_provider": "none", "home_without_voice": True, "home_without_watch": True})
+    used(server, ai)
+    failing = lambda page: page.route("**/api/ready", lambda route: route.fulfill(status=500, body="Internal Server Error"))
+    page = open_page(server, "home", allow=("status of 500",), first=failing)
+    says(page, "無法檢查服務狀態")
+    expect(star(page, "模型")).to_contain_text("無法檢查")
+    expect(star(page, "語音")).to_contain_text("無法檢查")
+    expect(page.locator(".advice p")).to_have_text("伺服器傳回錯誤（500）。")
+    expect(page.locator(".advice .acts > *")).to_have_text(["重新檢查"])
+    page.wait_for_timeout(500)  # it also asks shortly after the connection is there
+    with page.expect_response("**/api/ready") as again:
+        page.get_by_role("button", name="重新檢查").click()
+    worked_with(page, again)
+    expect(page.get_by_role("button", name="重新檢查")).to_be_enabled()
+    says(page, "無法檢查服務狀態")
+    expect(page.locator(".toasts p")).to_have_count(0)  # the page says why already
+    page.unroute("**/api/ready")
+    page.get_by_role("button", name="重新檢查").click()
+    says(page, "設定完成")
+    failing(page)  # what is known already stays
+    with page.expect_response("**/api/ready") as again:
+        server.api("/api/config", {"home_without_watch": False})
+    worked_with(page, again)
+    says(page, "可以開始聊天")
+
+
+def test_a_check_by_hand_that_fails_says_so_beside_the_older_answer(server, ai, open_page) -> None:
+    server.api("/api/config", {"shared_voice_provider": "none", "home_without_voice": True, "home_without_watch": True})
+    used(server, ai)
+    answers_with(server, ai.url, llm_model="another")
+    page = open_page(server, "home", allow=("status of 500",))
+    says(page, "無法連線到模型")
+    page.wait_for_timeout(500)  # it also asks shortly after the connection is there
+    page.route("**/api/ready", lambda route: route.fulfill(status=500, body="Internal Server Error"))
+    with page.expect_response("**/api/ready") as again:
+        server.api("/api/config", {"home_without_watch": False})
+    worked_with(page, again)
+    says(page, "無法連線到模型")
+    expect(page.locator(".toasts p")).to_have_count(0)  # nobody asked for it
+    page.get_by_role("button", name="重新檢查").click()
+    expect(page.locator(".toasts p")).to_have_text("操作失敗：伺服器傳回錯誤（500）")
+    says(page, "無法連線到模型")
+    expect(page.locator(".advice p")).to_contain_text("主機上找不到模型「another」。")
+
+    # A good answer is all that was waited for: what fails later, nobody asked for
+    page.unroute("**/api/ready")
+    page.reload()
+    says(page, "無法連線到模型")
+    page.wait_for_timeout(500)
+    with page.expect_response("**/api/ready") as again:
+        page.get_by_role("button", name="重新檢查").click()
+    worked_with(page, again)
+    page.route("**/api/ready", lambda route: route.fulfill(status=500, body="Internal Server Error"))
+    with page.expect_response("**/api/ready") as again:
+        server.api("/api/config", {"home_without_watch": True})
+    worked_with(page, again)
+    expect(page.locator(".toasts p")).to_have_count(0)
+
+    # Another check can begin before the answer is here, for example after a message about the voice service
+    page.unroute("**/api/ready")
+    page.reload()
+    says(page, "無法連線到模型")
+    page.wait_for_timeout(500)
+    waiting: list = []
+    page.route("**/api/ready", lambda route: waiting.append(route))
+    with page.expect_request("**/api/ready"):
+        page.get_by_role("button", name="重新檢查").click()
+    with page.expect_request("**/api/ready"):
+        server.api("/api/config", {"home_without_watch": False})
+    a_moment(page)
+    for route in waiting:
+        route.fulfill(status=500, body="Internal Server Error")
+    expect(page.locator(".toasts p")).to_have_text("操作失敗：伺服器傳回錯誤（500）")
 
 
 def test_what_was_found_out_about_another_model_is_not_shown(server, ai, open_page) -> None:

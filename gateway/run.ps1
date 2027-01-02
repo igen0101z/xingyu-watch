@@ -35,27 +35,12 @@ if ($Running) {
 
 $VenvPython = Join-Path $GatewayDir ".venv\Scripts\python.exe"
 
-# The Gateway needs Python 3.11. Without one, or with an older one, a Python of its own is downloaded into this folder;
-# the one of the computer stays as it is.
-$Needed = [version]"3.11"
-$Now = if (Test-Path -LiteralPath $VenvPython) { Get-PythonVersion $VenvPython } else { $null }
-if (-not $Now -or $Now -lt $Needed -or -not (Test-Pip $VenvPython)) {
-    $Installed = Get-PythonVersion "python"
-    Write-Host "[XingYu] Creating the Python virtual environment (.venv)..." -ForegroundColor Cyan
-    if (Test-Path ".venv") { Remove-Item -Recurse -Force ".venv" }
-    if ($Installed -ge $Needed) {
-        python -m venv .venv
-        Stop-WhenFailed "Creating the virtual environment"
-    } else {
-        $Has = if ($Installed) { "has $Installed" } else { "has none" }
-        Write-Host "[XingYu] XingYu needs Python 3.11 or later, and this computer $Has. Downloading Python 3.11 into this folder (about 45 MB)..." -ForegroundColor Yellow
-        New-VenvWithPython $GatewayDir
-    }
-}
-
-Write-Host "[XingYu] Checking the Python packages..." -ForegroundColor Cyan
-& $VenvPython -m pip install -q -r requirements.txt
-Stop-WhenFailed "Installing the Python packages"
+# Always the version that was tested, in a folder of its own. Older than 3.11, nobody would get an answer.
+$Needed = "3.14.11"
+# Windows asks again about the Python of a folder that was moved, and there the one from before does not run any more
+$Before = if (Get-VenvVersion $GatewayDir) { Get-Content ".venv\xingyu-ready" -ErrorAction SilentlyContinue }
+Update-Venv $GatewayDir $Needed "3.11"
+$IsNew = (Get-Content ".venv\xingyu-ready" -ErrorAction SilentlyContinue) -ne $Before
 
 # Speech on this computer, once voice-cpu\install.ps1 has installed it (.env is what it writes last). It shares this window
 # and ends with it. XingYu also starts without it.
@@ -104,6 +89,7 @@ try {
         Write-Host "  From other devices : http://${PrimaryIp}:$Port" -ForegroundColor Cyan
         Write-Host "  Address for a watch: ws://${PrimaryIp}:$Port/ws/watch" -ForegroundColor Yellow
     }
+    if ($IsNew) { Write-Host "  If Windows asks about Python, choose Allow. Otherwise a watch cannot connect." -ForegroundColor Yellow }
     Write-Host "=====================================================" -ForegroundColor Green
     Write-Host ""
 

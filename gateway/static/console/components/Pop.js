@@ -1,11 +1,12 @@
 // A dialog. The browser's own <dialog> takes care of Esc, focus and everything behind it.
 import { onActivated, onBeforeUnmount, onDeactivated, onMounted, ref } from "../../vendor/vue.js";
 import { L } from "../lang/index.js";
-import { question } from "../api.js";
+import { ask, question } from "../api.js";
 import { alsoUnsaved } from "../draft.js";
 
 export const Pop = {
-  props: { title: { type: String, required: true }, keep: Boolean }, // keep: something was typed, so a click beside it or leaving the page does not close it
+  // keep: something was typed, so a click beside it or leaving the page does not close it. asks: then Esc, and the back button of Android, ask first
+  props: { title: { type: String, required: true }, keep: Boolean, asks: Boolean },
   emits: ["close"],
   setup(props) {
     const box = ref(null);
@@ -23,10 +24,15 @@ export const Pop = {
     const isOutside = (e) => { const r = box.value.getBoundingClientRect(); return e.target === box.value && (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom); };
     const press = (e) => { pressedOutside = isOutside(e); };
     const release = (e) => { if (pressedOutside && isOutside(e) && !props.keep) box.value.close(); };
-    return { box, L, press, release };
+    async function cancel(e) {
+      if (!props.asks || !props.keep || !e.cancelable) return; // the browser does not let itself be stopped twice when nothing was touched in between
+      e.preventDefault();
+      if (await ask({ title: L.shared.unsaved, text: L.shared.unsavedClose, yes: L.word.discard })) box.value?.close();
+    }
+    return { box, L, press, release, cancel };
   },
   template: /* html */ `
-    <dialog ref="box" class="pop" :aria-label="title" @close="$emit('close')" @pointerdown="press" @click="release">
+    <dialog ref="box" class="pop" :aria-label="title" @close="$emit('close')" @cancel.self="cancel" @pointerdown="press" @click="release">
       <header><h2>{{ title }}</h2><button type="button" class="icon-btn" :aria-label="L.word.close" @click="box.close()"><icon name="close" /></button></header>
       <slot :close="() => box.close()"></slot>
     </dialog>`,

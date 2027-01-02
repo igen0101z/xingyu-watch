@@ -44,13 +44,11 @@ from ..model_profiles import (
 )
 from ..profiles import CharacterProfile, ProfileManager, annotate_user_message_with_time
 from ..storage import key_in_use
-from ..usage_billing import XAI_USD_TICKS_PER_DOLLAR, estimate_messages_tokens, estimate_tokens_for_text
+from ..usage_billing import XAI_USD_TICKS_PER_DOLLAR, AnswerUsage, estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
     LOCAL_WEB_SEARCH_HINT,
-    LOCAL_WEB_TOOLS,
-    execute_searxng_tool_call,
+    WebSearch,
     inject_local_web_search_hint,
-    normalize_searxng_url,
     strip_urls_for_speech,
 )
 from .base import (
@@ -335,14 +333,14 @@ class OpenAICompatEngine(VoiceEngine):
         deepseek_official = is_deepseek_endpoint(base_url, preset_key)
         xai_official = is_xai_endpoint(base_url, preset_key)
         zhipu_official = is_zhipu_endpoint(base_url, preset_key)
-        searxng_url = normalize_searxng_url(s.searxng_base_url)
+        web_search = WebSearch(s)
         search_mode = (
             mp.resolved_search_mode()
             if mp is not None
             else ("native" if (deepseek_official or xai_official) else "off")
         )
         use_native_search = (search_mode == "native") and (deepseek_official or xai_official)
-        use_searxng_search = (search_mode == "searxng") and bool(searxng_url)
+        use_search_service = (search_mode == "searxng") and web_search.ready
         mcp_tools = (
             self._mcp_mgr.get_tools_for_profile(
                 active_prof.id if active_prof else None,
@@ -357,9 +355,8 @@ class OpenAICompatEngine(VoiceEngine):
         # unless thinking mode is enabled; bypass the wasted HTTP 400 round-trip upfront!
         if deepseek_official and use_native_search and mcp_tools and disable_thinking:
             use_native_search = False
-            if searxng_url:
-                use_searxng_search = True
-        enable_web_search = use_native_search or use_searxng_search
+            use_search_service = web_search.ready
+        enable_web_search = use_native_search or use_search_service
         use_xai_responses = xai_official and use_native_search
         speech = speech_of(active_prof, s)
         max_tokens = max(base_max_tokens, 480 if enable_web_search else 420) if speech.translated else base_max_tokens
@@ -385,7 +382,7 @@ class OpenAICompatEngine(VoiceEngine):
                         out,
                         hint_text=fitting(XAI_WITHOUT_X_HINT if xai_drop_x_search else XAI_WEB_SEARCH_HINT if xai_official else DEEPSEEK_WEB_SEARCH_HINT, speech),
                     )
-                elif use_searxng_search:
+                elif use_search_service:
                     out = inject_local_web_search_hint(
                         out,
                         hint_text=fitting(LOCAL_WEB_SEARCH_HINT, speech),
@@ -404,7 +401,7 @@ class OpenAICompatEngine(VoiceEngine):
                     refused_now.append(RefusedTools.about(offered[0], base_url, model, ONE_OF_THEM, mcp_tool_names))
 
             await callbacks.on_status("thinking")
-            offered = RefusedTools.about(mp.id if mp is not None else "", base_url, model, "native" if use_native_search else "searxng" if use_searxng_search else "", mcp_tool_names)
+            offered = RefusedTools.about(mp.id if mp is not None else "", base_url, model, "native" if use_native_search else "searxng" if use_search_service else "", mcp_tool_names)
             x_alone = RefusedTools.about(mp.id if mp is not None else "", base_url, model, "x_search", ())
             xai_drop_x_search = use_xai_responses and x_alone in self._refused_tools
             refused_now: list[tuple] = []
@@ -418,12 +415,28 @@ class OpenAICompatEngine(VoiceEngine):
             headers = self._headers(api_key)
             used_web_search = False
             search_calls = 0
-            server_in_tokens = 0
-            server_out_tokens = 0
+            used = AnswerUsage()
             server_cost_usd = 0.0
-            has_server_usage = False
             stop_reason, refused = "", False
             payload: dict[str, Any] = {}
+
+            def _build_usage(final_text: str, *, stopped: bool = False) -> dict[str, Any]:
+                if stopped:
+                    in_tok, out_tok, estimated = used.when_stopped()
+                elif used.known:
+                    in_tok, out_tok, estimated = used.input_tokens, used.output_tokens, False
+                else:
+                    in_tok, out_tok, estimated = estimate_messages_tokens(effective_messages), estimate_tokens_for_text(final_text), True
+                return {
+                    "model_profile_id": mp.id if mp is not None else "",
+                    "provider": "openai_compat",
+                    "model": model,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "search_calls": max(search_calls, 1 if used_web_search else 0),
+                    "cost_usd": server_cost_usd,
+                    "estimated": estimated,
+                }
 
             if use_xai_responses:
                 responses_url = f"{base_url}/responses"
@@ -432,7 +445,7 @@ class OpenAICompatEngine(VoiceEngine):
                 max_xai_rounds = 2 if mcp_tools else 0
 
                 async def _consume_xai_responses(req_payload: dict[str, Any]) -> list[dict[str, Any]]:
-                    nonlocal used_web_search, search_calls, server_in_tokens, server_out_tokens, server_cost_usd, has_server_usage, stop_reason
+                    nonlocal used_web_search, search_calls, server_cost_usd, stop_reason
                     stop_reason = ""
                     fn_calls_by_id: dict[str, dict[str, Any]] = {}
                     fn_call_order: list[str] = []
@@ -462,6 +475,8 @@ class OpenAICompatEngine(VoiceEngine):
                                 content_type=(getattr(resp, "headers", None) or {}).get("content-type", ""),
                                 model=model,
                             )
+                        used.taken(req_payload["input"])
+                        pipeline.usage_builder = _build_usage
                         async for line in resp.aiter_lines():
                             if not line or not line.startswith("data:"):
                                 continue
@@ -475,6 +490,7 @@ class OpenAICompatEngine(VoiceEngine):
                             ev_type = str(ev.get("type") or "")
                             if ev_type not in ("response.failed", "error"):
                                 await self._refused_tools.confirm(refused_now, callbacks)
+                            used.wrote(ev.get("delta"))  # the answer, what it thinks, or what it asks a tool
                             if "search" in ev_type:
                                 used_web_search = True
                                 if ev_type.endswith(".completed") or ev_type.endswith(".searching"):
@@ -527,10 +543,10 @@ class OpenAICompatEngine(VoiceEngine):
                                         raise broken_off()
                                 usage_obj = resp_obj.get("usage") if isinstance(resp_obj, dict) else None
                                 if isinstance(usage_obj, dict):
-                                    server_in_tokens += int(usage_obj.get("input_tokens") or usage_obj.get("prompt_tokens") or 0)
-                                    server_out_tokens += int(usage_obj.get("output_tokens") or usage_obj.get("completion_tokens") or 0)
-                                    if server_in_tokens or server_out_tokens:
-                                        has_server_usage = True
+                                    used.reported(
+                                        int(usage_obj.get("input_tokens") or usage_obj.get("prompt_tokens") or 0),
+                                        int(usage_obj.get("output_tokens") or usage_obj.get("completion_tokens") or 0),
+                                    )
                                     ticks = usage_obj.get("cost_in_usd_ticks")
                                     if ticks is not None:
                                         try:
@@ -651,11 +667,10 @@ class OpenAICompatEngine(VoiceEngine):
                 url = f"{base_url}/chat/completions"
 
                 async def _consume_sse(req_payload: dict[str, Any]) -> tuple[list[dict[str, Any]], str]:
-                    nonlocal used_web_search, search_calls, server_in_tokens, server_out_tokens, has_server_usage, stop_reason
+                    nonlocal used_web_search, search_calls, stop_reason
                     stop_reason = ""
                     tool_calls_acc: dict[int, dict[str, Any]] = {}
                     round_raw_content: list[str] = []
-                    used_before, used_in, used_out = (server_in_tokens, server_out_tokens), 0, 0
                     async with client.stream("POST", url, headers=headers, json=req_payload) as resp:
                         if resp.status_code in (400, 422):
                             body = await resp.aread()
@@ -706,6 +721,8 @@ class OpenAICompatEngine(VoiceEngine):
                                 content_type=(getattr(resp, "headers", None) or {}).get("content-type", ""),
                                 model=model,
                             )
+                        used.taken(req_payload["messages"])
+                        pipeline.usage_builder = _build_usage
                         async for line in resp.aiter_lines():
                             if not line or not line.startswith("data:"):
                                 continue
@@ -719,14 +736,7 @@ class OpenAICompatEngine(VoiceEngine):
                             if (failed := error_in_stream(chunk, model)) is not None:
                                 raise failed
                             await self._refused_tools.confirm(refused_now, callbacks)
-                            usage_obj = chunk.get("usage")
-                            if isinstance(usage_obj, dict):
-                                pt = int(usage_obj.get("prompt_tokens") or usage_obj.get("input_tokens") or 0)
-                                ct = int(usage_obj.get("completion_tokens") or usage_obj.get("output_tokens") or 0)
-                                if pt or ct:  # some services send it with every piece, each time for all of the answer so far
-                                    used_in, used_out = max(used_in, pt), max(used_out, ct)
-                                    server_in_tokens, server_out_tokens = used_before[0] + used_in, used_before[1] + used_out
-                                    has_server_usage = True
+                            used.chat_chunk(chunk)
                             choices = chunk.get("choices") or []
                             if not choices:
                                 continue
@@ -793,12 +803,11 @@ class OpenAICompatEngine(VoiceEngine):
 
                 round_messages: list[dict[str, Any]] = list(effective_messages)
                 oai_mcp_tools = format_mcp_tools_openai(mcp_tools)
-                has_client_tools = use_searxng_search or bool(oai_mcp_tools)
+                has_client_tools = use_search_service or bool(oai_mcp_tools)
                 max_tool_rounds = 2 if has_client_tools else 0
                 openai_official = is_openai_official(base_url, preset_key)
                 limit_field = reply_limit_field(base_url, preset_key)
                 limit_renamed = False
-                ds_fallback_searxng = False
 
                 for round_idx in range(max_tool_rounds + 1):
                     payload = {
@@ -825,10 +834,10 @@ class OpenAICompatEngine(VoiceEngine):
 
                     if "tools" not in stripped_fields:
                         round_tools: list[dict[str, Any]] = []
-                        if deepseek_official and use_native_search and not ds_fallback_searxng:
+                        if deepseek_official and use_native_search:
                             round_tools.extend(dict(t) for t in DEEPSEEK_WEB_TOOLS)
-                        elif (use_searxng_search or ds_fallback_searxng) and searxng_url and round_idx < max_tool_rounds:
-                            round_tools.extend(LOCAL_WEB_TOOLS)
+                        elif use_search_service and round_idx < max_tool_rounds:
+                            round_tools.append(web_search.tool("openai"))
                         if oai_mcp_tools and round_idx < max_tool_rounds:
                             round_tools.extend(oai_mcp_tools)
                         if round_tools:
@@ -874,14 +883,15 @@ class OpenAICompatEngine(VoiceEngine):
                                 and deepseek_official
                                 and use_native_search
                                 and oai_mcp_tools
-                                and not ds_fallback_searxng
                             ):
                                 # If DeepSeek rejects mixing server-side web_search + function tools,
-                                # seamlessly downgrade search to free SearXNG function tool + keep MCP tools!
-                                ds_fallback_searxng = True
-                                fallback_tools = (list(LOCAL_WEB_TOOLS) if searxng_url else []) + list(oai_mcp_tools)
-                                payload["tools"] = fallback_tools
+                                # seamlessly downgrade search to the function tool of the search service that is chosen + keep MCP tools!
+                                use_native_search, use_search_service = False, web_search.ready
+                                payload["tools"] = ([web_search.tool("openai")] if use_search_service else []) + list(oai_mcp_tools)
                                 payload["tool_choice"] = "auto"
+                                if round_idx == 0:  # what it reads names the search that it has
+                                    effective_messages = _what_it_reads(tools=True)
+                                    round_messages = payload["messages"] = list(effective_messages)
                             elif retry_exc.field in REPLY_LIMIT_FIELDS:
                                 limit_field = rename_limit_field(payload, retry_exc.field)
                                 limit_renamed = True
@@ -898,7 +908,7 @@ class OpenAICompatEngine(VoiceEngine):
                     else:
                         tool_calls, round_raw_text = await _consume_sse(payload)
 
-                    if not tool_calls or no_tool_now(stop_reason) or not (use_searxng_search or ds_fallback_searxng or oai_mcp_tools) or round_idx >= max_tool_rounds:
+                    if not tool_calls or no_tool_now(stop_reason) or not (use_search_service or oai_mcp_tools) or round_idx >= max_tool_rounds:
                         break
 
                     await pipeline.reset_for_tool_round(clear_buffers=True)
@@ -912,15 +922,11 @@ class OpenAICompatEngine(VoiceEngine):
                     for tc in tool_calls:
                         fn_name = (tc.get("function") or {}).get("name") or ""
                         raw_args = (tc.get("function") or {}).get("arguments") or ""
-                        if fn_name == "web_search" and searxng_url:
+                        if fn_name == "web_search" and web_search.tool("openai") in payload.get("tools", ()):  # it can ask for what it was not offered
                             used_web_search = True
                             search_calls += 1
                             await callbacks.on_subtitle(tr("🔍 正在搜尋即時資訊..."), False, False)
-                            q_str, result_text = await execute_searxng_tool_call(
-                                searxng_url,
-                                raw_args,
-                                max_results=s.searxng_max_results,
-                            )
+                            q_str, result_text = await web_search.answer(raw_args)
                             if q_str:
                                 await callbacks.on_subtitle(tr("🔍 正在搜尋：{what}...", what=q_str[:24]), False, False)
                         elif fn_name in mcp_tool_names and self._mcp_mgr is not None:
@@ -944,22 +950,8 @@ class OpenAICompatEngine(VoiceEngine):
                             }
                         )
 
-            def _build_usage(final_text: str) -> dict[str, Any]:
-                in_tok = server_in_tokens if has_server_usage else estimate_messages_tokens(effective_messages)
-                out_tok = server_out_tokens if has_server_usage else estimate_tokens_for_text(final_text)
-                return {
-                    "model_profile_id": mp.id if mp is not None else "",
-                    "provider": "openai_compat",
-                    "model": model,
-                    "input_tokens": in_tok,
-                    "output_tokens": out_tok,
-                    "search_calls": max(search_calls, 1 if used_web_search else 0),
-                    "cost_usd": server_cost_usd,
-                    "estimated": not has_server_usage,
-                }
-
             # nothing is estimated for a question that was refused at once
-            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not used.known
             wanted = bool(xai_fn_calls if use_xai_responses else tool_calls)
             result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=wanted)
             logger.info(

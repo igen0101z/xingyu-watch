@@ -49,13 +49,12 @@ from ..voice_service import (
 )
 from ..text_convert import converter
 from ..storage import key_in_use
-from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
+from ..usage_billing import AnswerUsage, estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
-    LOCAL_WEB_TOOLS,
     LOCAL_WEB_SEARCH_HINT,
+    SEARCH_FAILED,
+    WebSearch,
     inject_local_web_search_hint,
-    normalize_searxng_url,
-    searxng_search,
 )
 from .base import (
     EngineCallbacks,
@@ -284,9 +283,9 @@ class OmlxEngine(VoiceEngine):
         llm_base, llm_headers, llm_model, llm_temp, llm_max_tokens, llm_disable_thinking = self._resolve_llm_cfg(active_prof)
         if not (llm_model or "").strip():
             raise ModelNotSelectedError(missing_model_message(active_mp.name if active_mp else "oMLX"))
-        searxng_url = normalize_searxng_url(s.searxng_base_url)
+        web_search = WebSearch(s)
         search_mode = active_mp.resolved_search_mode() if active_mp is not None else "searxng"
-        search_enabled = bool(searxng_url and search_mode == "searxng")
+        search_enabled = web_search.ready and search_mode == "searxng"
         mcp_tools = (
             self._mcp_mgr.get_tools_for_profile(
                 active_prof.id if active_prof else None,
@@ -296,14 +295,12 @@ class OmlxEngine(VoiceEngine):
             else []
         )
         mcp_tool_names = {t.full_name for t in mcp_tools}
-        combined_tools = (list(LOCAL_WEB_TOOLS) if search_enabled else []) + format_mcp_tools_openai(mcp_tools)
+        combined_tools = ([web_search.tool("openai")] if search_enabled else []) + format_mcp_tools_openai(mcp_tools)
         has_any_tools = bool(combined_tools)
         url = f"{llm_base}/chat/completions"
         speech = speech_of(active_prof, s)
 
-        server_in_tokens = 0
-        server_out_tokens = 0
-        has_server_usage = False
+        used = AnswerUsage()
         search_calls = 0
         stop_reason, refused = "", False
 
@@ -329,13 +326,33 @@ class OmlxEngine(VoiceEngine):
             engine_label="degenerate oMLX",
             logger_obj=logger,
         ) as pipeline:
+            resolved_mp = self._model_mgr.resolve_for_character(active_prof) if self._model_mgr is not None else None
+
+            def _build_usage(final_text: str, *, stopped: bool = False) -> dict[str, Any]:
+                if stopped:
+                    in_tok, out_tok, estimated = used.when_stopped()
+                elif used.known:
+                    in_tok, out_tok, estimated = used.input_tokens, used.output_tokens, False
+                else:
+                    in_tok, out_tok, estimated = estimate_messages_tokens(messages), estimate_tokens_for_text(final_text), True
+                return {
+                    "model_profile_id": resolved_mp.id if resolved_mp is not None else "qwen",
+                    "provider": "omlx",
+                    "model": llm_model,
+                    "input_tokens": in_tok,
+                    "output_tokens": out_tok,
+                    "search_calls": search_calls,
+                    "cost_usd": 0.0,
+                    "estimated": estimated,
+                }
+
             async def _run_stream_round(
                 round_messages: list[dict[str, Any]],
                 *,
                 use_template_kwargs: bool,
                 include_tools: bool,
             ) -> tuple[list[dict[str, Any]], str]:
-                nonlocal server_in_tokens, server_out_tokens, has_server_usage, stop_reason
+                nonlocal stop_reason
                 stop_reason = ""
                 max_toks = max(llm_max_tokens, 360) if speech.translated else llm_max_tokens
                 payload: dict[str, Any] = {
@@ -360,7 +377,6 @@ class OmlxEngine(VoiceEngine):
 
                 tool_calls_acc: dict[int, dict[str, Any]] = {}
                 round_raw_content: list[str] = []
-                used_before, used_in, used_out = (server_in_tokens, server_out_tokens), 0, 0
 
                 client = self._get_http_client()
                 async with client.stream(
@@ -403,6 +419,8 @@ class OmlxEngine(VoiceEngine):
                     resp.raise_for_status()
                     if use_template_kwargs:
                         self._supports_chat_template_kwargs = True
+                    used.taken(round_messages)
+                    pipeline.usage_builder = _build_usage
 
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
@@ -417,14 +435,7 @@ class OmlxEngine(VoiceEngine):
                         if (failed := error_in_stream(event, llm_model)) is not None:
                             raise failed
                         await self._refused_tools.confirm(refused_now, callbacks)
-                        usage_obj = event.get("usage")
-                        if isinstance(usage_obj, dict):
-                            pt = int(usage_obj.get("prompt_tokens") or usage_obj.get("input_tokens") or 0)
-                            ct = int(usage_obj.get("completion_tokens") or usage_obj.get("output_tokens") or 0)
-                            if pt or ct:  # some services send it with every piece, each time for all of the answer so far
-                                used_in, used_out = max(used_in, pt), max(used_out, ct)
-                                server_in_tokens, server_out_tokens = used_before[0] + used_in, used_before[1] + used_out
-                                has_server_usage = True
+                        used.chat_chunk(event)
                         choices = event.get("choices") or []
                         if not choices:
                             continue
@@ -496,10 +507,11 @@ class OmlxEngine(VoiceEngine):
                 *,
                 allow_tools: bool,
             ) -> tuple[list[dict[str, Any]], str]:
-                nonlocal stop_reason, refused, working_messages
+                nonlocal stop_reason, refused, working_messages, with_tools
                 try_kwargs = self._supports_chat_template_kwargs is not False and llm_disable_thinking
                 use_tools = allow_tools
                 while True:
+                    with_tools = use_tools
                     try:
                         return await _run_stream_round(
                             round_messages,
@@ -541,6 +553,7 @@ class OmlxEngine(VoiceEngine):
                 await self._refused_tools.tell(offered, callbacks)
             working_messages = _what_it_reads(tools=has_any_tools)
             max_tool_rounds = 2
+            with_tools = False  # in the request that was answered last
             for round_idx in range(max_tool_rounds + 1):
                 allow_tools = has_any_tools and (round_idx < max_tool_rounds)
                 tool_calls, round_raw = await _execute_round_with_fallbacks(
@@ -564,24 +577,19 @@ class OmlxEngine(VoiceEngine):
                     fn_name = (tc.get("function") or {}).get("name") or ""
                     raw_args = (tc.get("function") or {}).get("arguments") or ""
                     args = _parse_tool_args(raw_args)
-                    if fn_name == "web_search" and search_enabled:
+                    if fn_name == "web_search" and search_enabled and with_tools:  # it can ask for what it was not offered
                         q = str(args.get("query") or "").strip()
                         period = str(args.get("time_range") or "").strip()
-                        res = await searxng_search(
-                            searxng_url,
-                            q,
-                            max_results=s.searxng_max_results,
-                            time_range=period,
-                            client=http_client,
-                        )
-                        search_calls += 1
+                        search_calls += 1  # before it is waited for: it counts as well when the answer is stopped meanwhile
+                        res = await web_search.search(q, time_range=period, client=http_client)
                         logger.info(
-                            "oMLX SearXNG web_search -> ok=%s count=%d (%.0fms)",
+                            "oMLX %s web_search -> ok=%s count=%d (%.0fms)",
+                            web_search.id,
                             res.get("ok"),
                             res.get("count", 0),
                             res.get("latency_ms", 0.0),
                         )
-                        tool_output = res.get("formatted") or f"搜尋失敗：{res.get('error', '未知錯誤')}"
+                        tool_output = res.get("formatted") or (f"搜尋失敗：{res.get('error', '未知錯誤')}" if web_search.id == "searxng" else SEARCH_FAILED)
                     elif fn_name in mcp_tool_names and self._mcp_mgr is not None:
                         await callbacks.on_subtitle(tr("🧩 正在查詢外部工具..."), False, False)
                         lbl, tool_output = await self._mcp_mgr.call_tool(
@@ -604,24 +612,8 @@ class OmlxEngine(VoiceEngine):
                         }
                     )
 
-            resolved_mp = self._model_mgr.resolve_for_character(active_prof) if self._model_mgr is not None else None
-
-            def _build_usage(final_text: str) -> dict[str, Any]:
-                in_tok = server_in_tokens if has_server_usage else estimate_messages_tokens(messages)
-                out_tok = server_out_tokens if has_server_usage else estimate_tokens_for_text(final_text)
-                return {
-                    "model_profile_id": resolved_mp.id if resolved_mp is not None else "qwen",
-                    "provider": "omlx",
-                    "model": llm_model,
-                    "input_tokens": in_tok,
-                    "output_tokens": out_tok,
-                    "search_calls": search_calls,
-                    "cost_usd": 0.0,
-                    "estimated": not has_server_usage,
-                }
-
             # nothing is estimated for a question that was refused at once
-            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage
+            at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not used.known
             result = await pipeline.finish(stop_reason=stop_reason, usage_builder=None if at_once else _build_usage, after_a_tool=round_idx > 0, wanted_a_tool=bool(tool_calls))
             return result.full_text, result.final_emotion
 

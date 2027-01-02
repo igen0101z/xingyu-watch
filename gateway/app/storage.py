@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import errno
+import fnmatch
 import hashlib
 import json
 import logging
@@ -43,7 +44,7 @@ class NotSavedError(OSError):
 
 _SECRET_QUERY_RE = re.compile(r"([?&](?:key|api_key|token|access_token|secret)=)[^&\s'\"]+", re.IGNORECASE)
 _SECRET_TOKEN_RE = re.compile(
-    r"\b(AIza[0-9A-Za-z_-]{16,}|sk-ant-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{16,}|xai-[0-9A-Za-z_-]{16,}|mgst_[0-9A-Za-z_-]{8,}|wbw_[0-9A-Za-z_-]{8,}|hatch_(?:refresh|access):[^\s'\"\\]{8,})\b",
+    r"\b(AIza[0-9A-Za-z_-]{16,}|sk-ant-[0-9A-Za-z_-]{16,}|sk-[0-9A-Za-z_-]{16,}|xai-[0-9A-Za-z_-]{16,}|tvly-[0-9A-Za-z_-]{16,}|mgst_[0-9A-Za-z_-]{8,}|wbw_[0-9A-Za-z_-]{8,}|hatch_(?:refresh|access):[^\s'\"\\]{8,})\b",
     re.ASCII,  # otherwise no word begins between a Chinese character and a key
 )
 _BEARER_RE = re.compile(r"\b(Bearer\s+)(?=[^\s'\",}]*\d)[^\s'\",}]+", re.IGNORECASE | re.ASCII)  # with a digit: "bearer token" is none
@@ -69,6 +70,12 @@ def is_there(path: Path) -> bool:
             raise
         return False
     return True
+
+
+def in_folder(folder: Path, pattern: str) -> list[Path]:
+    """What is in this folder under such a name. When the folder cannot be read, that is an OSError: from Python 3.13 `Path.glob()`
+    finds nothing then, and whoever took that for no copy would write a new file, and delete the only copy with the next start (C-88)."""
+    return [folder / name for name in fnmatch.filter(os.listdir(folder), pattern)] if is_there(folder) else []
 
 
 def _next_to(path: Path) -> Path:
@@ -295,7 +302,7 @@ def _sha256_file(path: Path) -> str:
 
 def backups_of(path: Path) -> list[Path]:
     """What `backup_corrupt_file` has kept of this file. Before C-69 a backup of something that was left of it had another name."""
-    found = (p for name in (path.name, f".{path.name}.*.tmp") for p in path.parent.glob(f"{name}.corrupt-*"))
+    found = (p for name in (path.name, f".{path.name}.*.tmp") for p in in_folder(path.parent, f"{name}.corrupt-*"))
     return sorted(p for p in found if p.suffix not in (".gone", ".going"))
 
 
@@ -306,7 +313,11 @@ def backup_corrupt_file(path: Path, reason: Exception, log: logging.Logger | Non
     said = what_failed(reason) if isinstance(reason, ValidationError) else reason  # it repeats what is in the file, keys included
     try:
         digest = _sha256_file(path)
-        for existing in backups_of(of):
+        try:
+            before = backups_of(of)
+        except OSError:
+            before = []  # the same one twice is better than none
+        for existing in before:
             try:
                 if is_there(note_that_it_is_gone(existing)) or is_there(note_that_it_goes(existing)):
                     continue  # it does not stay (C-71)

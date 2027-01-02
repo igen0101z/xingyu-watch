@@ -6,6 +6,7 @@ import contextlib
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 
 # Must run BEFORE importing any `app.*` module so module-level `app = create_app()`
@@ -16,6 +17,8 @@ os.environ["WATCHBOT_DATA_DIR"] = str(_SESSION_DATA_DIR)
 # What somebody with a Mac has chosen. A new installation has no model, no voice and no search by meaning.
 CHOSEN = {"SHARED_VOICE_PROVIDER": "omlx", "OMLX_LLM_MODEL": "local-model", "MEMORY_EMBEDDING_PROVIDER": "omlx"}
 os.environ |= CHOSEN
+os.environ["WATCHBOT_UPDATES_URL"] = "http://127.0.0.1:9/latest"  # no test may ask GitHub (C-79)
+os.environ["WATCHBOT_TAVILY_URL"] = "http://127.0.0.1:9/search"  # nor Tavily (C-40)
 atexit.register(lambda: shutil.rmtree(_SESSION_DATA_DIR, ignore_errors=True))
 
 import anyio.from_thread  # noqa: E402
@@ -89,20 +92,36 @@ _StarletteTestClient._portal_factory = _one_loop_while_connected  # type: ignore
 _StarletteTestClient.__init__ = _loopback_default_tc_init  # type: ignore[method-assign]
 _StarletteTestClient.websocket_connect = _loopback_default_ws_connect  # type: ignore[method-assign]
 
-# Leaving a `websocket_connect()` block cancels the server side right after closing it. When the server is still
-# telling the other clients about the disconnect at that moment, the cancellation surfaces in the test (1-2 % of
-# the time). The connection is closed by then, and real errors in the app are not CancelledError.
+# Leaving a `websocket_connect()` block cancels the server side right after closing it. A real server is not stopped when
+# somebody leaves: it notices that and finishes what it has to do. Here an answer was lost now and then, because it is
+# written down only after the last message was sent. So the server side gets the time to come to its end.
+_ORIG_WS_INIT = _WebSocketTestSession.__init__
 _ORIG_WS_EXIT = _WebSocketTestSession.__exit__
 
 
-def _ws_exit_ignoring_cancellation(self, *args):
+def _ws_init_noticing_the_end(self, app, *args, **kwargs):
+    self._at_its_end = threading.Event()
+
+    async def app_with_an_end(scope, receive, send):
+        try:
+            await app(scope, receive, send)
+        finally:
+            self._at_its_end.set()
+
+    _ORIG_WS_INIT(self, app_with_an_end, *args, **kwargs)
+
+
+def _ws_exit_like_a_real_one(self, *args):
+    self.close()
+    self._at_its_end.wait(5)
     try:
         return _ORIG_WS_EXIT(self, *args)
-    except concurrent.futures.CancelledError:
+    except concurrent.futures.CancelledError:  # it did not come to its end. Real errors in the app are not CancelledError
         return None
 
 
-_WebSocketTestSession.__exit__ = _ws_exit_ignoring_cancellation  # type: ignore[method-assign]
+_WebSocketTestSession.__init__ = _ws_init_noticing_the_end  # type: ignore[method-assign]
+_WebSocketTestSession.__exit__ = _ws_exit_like_a_real_one  # type: ignore[method-assign]
 
 
 add_two_characters(_SESSION_DATA_DIR / "profiles.json")  # for the app that `app.main` makes when it is imported

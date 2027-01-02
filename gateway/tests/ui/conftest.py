@@ -56,7 +56,7 @@ class Server:
 
     def start(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("WATCHBOT_", "GEMINI", "OMLX", "OPENAI", "SHARED_VOICE", "MEMORY_"))}
-        env |= {"WATCHBOT_DATA_DIR": str(self.data), "WATCHBOT_SKIP_DOTENV": "1", "WATCHBOT_ALLOW_WEB_STDIO_MCP": "1", "UI_LANGUAGE": "zh-TW", "TIMEZONE": "Asia/Taipei", "NO_PROXY": "127.0.0.1", **self.env}
+        env |= {"WATCHBOT_DATA_DIR": str(self.data), "WATCHBOT_SKIP_DOTENV": "1", "WATCHBOT_ALLOW_WEB_STDIO_MCP": "1", "WATCHBOT_UPDATES_URL": "http://127.0.0.1:9/latest", "UI_LANGUAGE": "zh-TW", "TIMEZONE": "Asia/Taipei", "NO_PROXY": "127.0.0.1", **self.env}
         self.process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", str(self.port), "--log-level", "warning"],
             cwd=GATEWAY, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

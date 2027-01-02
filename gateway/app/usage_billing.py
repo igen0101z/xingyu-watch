@@ -6,6 +6,7 @@ import logging
 import sqlite3
 import threading
 import time
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 from urllib.parse import urlparse
@@ -70,6 +71,85 @@ def estimate_messages_tokens(messages: list[dict[str, Any]]) -> int:
                     total += estimate_tokens_for_text(part["text"])
             total += 4
     return total
+
+
+def _words(part: Any) -> str:
+    """All that is said in a part of a request. Every service has another place for what a tool was asked and what it found."""
+    if isinstance(part, str):
+        return part
+    if isinstance(part, list):
+        return "".join(map(_words, part))
+    if not isinstance(part, dict):
+        return ""
+    said = "".join(_words(part.get(key)) for key in ("content", "text", "tool_calls", "function", "output", "result"))
+    return said + "".join(str(part[key]) for key in ("arguments", "input") if part.get(key))
+
+
+@dataclass
+class _Request:
+    sent: list[dict[str, Any]]
+    besides: int
+    went_in: int = 0
+    came_out: int = 0
+    since_then: list[str] = field(default_factory=list)  # what was written after the service last said how much it is
+
+
+class AnswerUsage:
+    """What one answer has used so far: one request for the question, and another one after every tool.
+
+    When somebody stops it, the service has not said everything. The rest is estimated, for each request by what was sent and written."""
+
+    def __init__(self) -> None:
+        self._requests: list[_Request] = []
+
+    def taken(self, sent: list[dict[str, Any]], *, besides: int = 0) -> None:
+        """The service has taken a request. `besides` are the tokens of what is not text."""
+        self._requests.append(_Request(list(sent), besides))  # a copy: what a tool finds is added to the list later
+
+    def wrote(self, *parts: Any) -> None:
+        """Before the same event is counted or shown: an answer can be stopped while it is shown."""
+        self._requests[-1].since_then += [_words(part) for part in parts]
+
+    def reported(self, went_in: int, came_out: int) -> None:
+        """Each time for all of the request so far. Some services say it with every piece, and some only the first at once."""
+        now = self._requests[-1]
+        now.went_in = max(now.went_in, went_in)
+        if came_out > now.came_out:
+            now.came_out, now.since_then = came_out, []
+
+    def chat_chunk(self, chunk: dict[str, Any]) -> None:
+        """One event of Chat Completions. Its own words are in the usage that comes with them."""
+        delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+        self.wrote(delta.get("content"), delta.get("reasoning_content") or delta.get("reasoning"), delta.get("tool_calls"))
+        usage = chunk.get("usage")
+        if isinstance(usage, dict):
+            self.reported(
+                int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0),
+                int(usage.get("completion_tokens") or usage.get("output_tokens") or 0),
+            )
+
+    @property
+    def input_tokens(self) -> int:
+        return sum(one.went_in for one in self._requests)
+
+    @property
+    def output_tokens(self) -> int:
+        return sum(one.came_out for one in self._requests)
+
+    @property
+    def known(self) -> bool:
+        """Whether the service has said anything about it."""
+        return self.input_tokens > 0 or self.output_tokens > 0
+
+    def when_stopped(self) -> tuple[int, int, bool]:
+        """The input, the output, and whether any of it is estimated."""
+        went_in, came_out, estimated = 0, self.output_tokens, False
+        for one in self._requests:
+            went_in += one.went_in or one.besides + estimate_messages_tokens([{"content": _words(message)} for message in one.sent])
+            written = "".join(one.since_then)
+            came_out += estimate_tokens_for_text(written)
+            estimated = estimated or not one.went_in or not one.came_out or bool(written)
+        return went_in, came_out, estimated
 
 
 def detect_billing_provider(mp: ModelProfile) -> str:

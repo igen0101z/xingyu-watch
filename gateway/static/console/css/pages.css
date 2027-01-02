@@ -75,6 +75,8 @@
 .slider-top b { color: var(--acc); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .slider-row input[type="range"] { flex: none; width: 100%; min-height: 32px; margin: 0; padding: 0; border: 0; background: none; accent-color: var(--acc); cursor: pointer; }
 .code-row { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; }
+.row > .code-row { padding: 3px 3px 3px 14px; border-radius: 12px; background: var(--box); }
+.row > .code-row code { font-size: 12px; }
 .code-row code { flex: 1; min-width: 0; overflow-wrap: anywhere; color: var(--text); }
 .cpu-box { padding: 14px 0; display: grid; gap: 12px; }
 .cpu-item { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 8px 12px; border-radius: 14px; background: var(--raise); }
@@ -100,6 +102,8 @@ input[data-cut-start]:not(:focus) { direction: rtl; text-align: left; } /* v-mod
 .back { display: inline-flex; align-items: center; gap: 4px; margin: -4px 0 6px 6px; padding: 4px 8px 4px 2px; border-radius: 12px; color: var(--sub); font-size: 14px; }
 .back:hover { background: var(--field); color: var(--text); }
 .pick .dot, .fold .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--warn); }
+.pick .dot.is-new { background: var(--acc); }
+.row .is-new { color: var(--acc); }
 .pick .end { color: var(--sub); font-size: 13px; white-space: nowrap; }
 .pick .end.good { color: var(--ok); }
 .pick .end.low { color: var(--bad); }

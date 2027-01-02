@@ -28,9 +28,9 @@ def test_every_page_opens_and_fits(server, open_page, size) -> None:
     server.api(f"/api/mcp/servers/{srv['id']}/discover", {})
     for theme in ("dark", "light"):
         page = open_page(server, "memory", size, theme)
-        for where in ("chat", "memory", "tools", "character", "settings", "settings/model", "settings/voice", "settings/voices", "settings/network"):
+        for where in ("chat", "memory", "tools", "character", "settings", "settings/model", "settings/search", "settings/voice", "settings/voices", "settings/network"):
             page.goto(f"{server.url}/#{where}")
-            title = {"chat": ".who h2", "settings/voice": ".head h2", "settings/network": ".head h2"}.get(where) if size == "phone" else None
+            title = {"chat": ".who h2", "settings/search": ".head h2", "settings/voice": ".head h2", "settings/network": ".head h2"}.get(where) if size == "phone" else None
             expect(page.locator(title or ".list h1").first).to_be_visible()
             page.wait_for_timeout(250)
             too_wide = page.evaluate(

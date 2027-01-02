@@ -24,6 +24,7 @@ export const ModelNew = {
       Object.assign(f, { service, llm_base_url, llm_model, llm_api_key: "", voice_pipeline: "shared_omlx" }, mine ? {} : { name: W.names[service] }); // a key never goes along to another service
     }
     choose("deepseek");
+    const typed = computed(() => Object.entries({ ...startOf(f.service), name: W.names[f.service], id: "", llm_api_key: "" }).some(([k, v]) => k in f && f[k] !== v));
     const { look, left } = keepKeysHome(() => f.service, f, () => ({ llm_api_key: originOf(f.llm_base_url || startOf(f.service).llm_base_url, f.service) }));
     const keySays = computed(() => (left("llm_api_key") ? W.keyAgain : has.value.local ? W.keyOptional : C.keyLater));
 
@@ -49,10 +50,10 @@ export const ModelNew = {
       busy.value = false;
     }
     const groups = [[W.local, LOCAL], [W.cloud, CLOUD]];
-    return { L, W, C, f, has, hintPlace, choose, problem, busy, picking, openPick, submit, groups, look, keySays };
+    return { L, W, C, f, typed, has, hintPlace, choose, problem, busy, picking, openPick, submit, groups, look, keySays };
   },
   template: /* html */ `
-    <pop v-slot="{ close }" :title="C.title" keep @close="$emit('close')">
+    <pop v-slot="{ close }" :title="C.title" :keep="typed || busy" asks @close="$emit('close')">
       <form @submit.prevent="submit" @change="look">
         <div v-for="[title, ids] in groups" :key="title" role="group" :aria-label="title"><p class="label">{{ title }}</p><div class="chips"><button v-for="id in ids" :key="id" type="button" class="chip" :aria-pressed="f.service === id" @click="choose(id)">{{ W.services[id] }}</button></div></div>
         <label><span>{{ W.name }}</span><input v-model="f.name" class="input" type="text" maxlength="24" /></label>

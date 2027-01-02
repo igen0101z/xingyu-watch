@@ -542,6 +542,11 @@ def test_what_it_says_when_it_cannot_search(said: str) -> None:
 # ---- where the user reads it ----
 
 
+def read_it_all(line: Line) -> list[dict[str, Any]]:
+    """Until this answer is over. The one before can still be heard when the question comes: it is stopped then, and that says "idle" as well."""
+    return read(line, lambda ev: ev["type"] == "audio_end") + read(line, lambda ev: ev["type"] == "status" and ev["state"] == "idle")
+
+
 @pytest.mark.parametrize("asked", ["page", "watch", "http"])
 def test_the_user_is_told_once_and_not_as_an_error(service: Any, monkeypatch: pytest.MonkeyPatch, asked: str) -> None:  # noqa: F811
     answers = iter([(400, {"error": {"message": "m does not support tools"}})])
@@ -554,12 +559,12 @@ def test_the_user_is_told_once_and_not_as_an_error(service: Any, monkeypatch: py
             page, watch = Line(page_ws), Line(watch_ws)
             for again in (False, True):
                 talk.ask(asked, watch if asked == "watch" else page, "今天有什麼新聞")
-                seen = read(page, lambda ev: ev["type"] == "status" and ev["state"] == "idle")
+                seen = read_it_all(page)
                 assert [ev["message"] for ev in seen if ev["type"] == "notice"] == ([] if again else [NOTICE])
                 assert not [ev for ev in seen if ev["type"] == "error"]
                 if asked == "page":  # the watch did not ask, and shows nothing of this conversation
                     continue
-                seen = read(watch, lambda ev: ev["type"] == "status" and ev["state"] == "idle")
+                seen = read_it_all(watch)
                 notes = [ev for ev in seen if ev["type"] == "subtitle" and ev.get("system")]
                 assert [ev["text"] for ev in notes] == ([] if again else [NOTICE])
                 assert not [ev for ev in seen if ev["type"] in ("error", "notice")]
@@ -573,6 +578,7 @@ def test_the_user_is_told_once_and_not_as_an_error(service: Any, monkeypatch: py
     ("openai_compat", "another one is added", False), ("openai_compat", "another one is saved", False), ("openai_compat", "another one is tested", False),
     ("openai_compat", {"omlx_base_url": "http://192.168.1.7:8000"}, True),
     ("omlx", {"omlx_base_url": None}, True), ("omlx", {"searxng_base_url": "http://192.168.1.6:8080"}, True), ("omlx", {"timezone": "Asia/Tokyo"}, False),
+    ("omlx", {"search_service": "searxng"}, True), ("openai_compat", {"tavily_api_key": "test"}, True),
 ])  # fmt: skip
 def test_who_has_changed_something_about_it_does_not_have_to_wait(service: Any, monkeypatch: pytest.MonkeyPatch, provider: str, what: Any, again: bool) -> None:  # noqa: F811
     """The flag for tools was added, and then nothing was offered for an hour, without a word."""

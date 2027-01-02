@@ -2194,6 +2194,8 @@ def test_searxng_search_and_omlx_function_calling(tmp_path: Path, monkeypatch):
     """P1-1: SearXNG JSON normalization/403 handling and OmlxEngine streaming tool_calls loop."""
     import asyncio
 
+    import httpx
+
     from app import config as cfg_mod
     from app import model_profiles as mp_mod
     from app import profiles as prof_mod
@@ -2206,39 +2208,19 @@ def test_searxng_search_and_omlx_function_calling(tmp_path: Path, monkeypatch):
     assert ws_mod.strip_urls_for_speech("參考 [中央氣象署](https://www.cwa.gov.tw) [1] 今天 20 度 https://foo.bar") == "參考 中央氣象署 今天 20 度"
 
     # 1) Direct searxng_search: deduplication, score sorting, answers, and 403 handling
-    class FakeResp:
-        def __init__(self, status_code: int, payload: dict):
-            self.status_code = status_code
-            self._payload = payload
+    def fake_http(status_code: int, payload: dict) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(lambda _req: httpx.Response(status_code, json=payload)))
 
-        def raise_for_status(self):
-            if self.status_code >= 400:
-                raise RuntimeError(f"HTTP {self.status_code}")
-
-        def json(self):
-            return self._payload
-
-    class FakeHttp:
-        def __init__(self, resp: FakeResp):
-            self._resp = resp
-            self.calls = []
-
-        async def get(self, url, params=None, headers=None, timeout=None):
-            self.calls.append((url, params))
-            return self._resp
-
-    ok_http = FakeHttp(
-        FakeResp(
-            200,
-            {
-                "results": [
-                    {"title": "低分結果", "url": "https://a.example/1", "content": "次要內容", "score": 0.4, "engine": "ddg"},
-                    {"title": "臺北市氣象預報", "url": "https://cwa.gov.tw/tpe", "content": "今日 18-20 度陰短暫雨", "score": 2.5, "engines": ["google cse", "duckduckgo"]},
-                    {"title": "臺北市氣象預報重複", "url": "https://cwa.gov.tw/tpe/", "content": "重複網址應去除", "score": 1.8},
-                ],
-                "answers": ["台北目前約 19°C"],
-            },
-        )
+    ok_http = fake_http(
+        200,
+        {
+            "results": [
+                {"title": "低分結果", "url": "https://a.example/1", "content": "次要內容", "score": 0.4, "engine": "ddg"},
+                {"title": "臺北市氣象預報", "url": "https://cwa.gov.tw/tpe", "content": "今日 18-20 度陰短暫雨", "score": 2.5, "engines": ["google cse", "duckduckgo"]},
+                {"title": "臺北市氣象預報重複", "url": "https://cwa.gov.tw/tpe/", "content": "重複網址應去除", "score": 1.8},
+            ],
+            "answers": ["台北目前約 19°C"],
+        },
     )
     sr = asyncio.run(ws_mod.searxng_search("192.168.1.23:8888", "台北天氣", max_results=3, client=ok_http))
     assert sr["ok"] is True
@@ -2247,7 +2229,7 @@ def test_searxng_search_and_omlx_function_calling(tmp_path: Path, monkeypatch):
     assert "18-20 度" in sr["formatted"]
     assert "台北目前約 19°C" in sr["formatted"]
 
-    err_http = FakeHttp(FakeResp(403, {}))
+    err_http = fake_http(403, {})
     sr403 = asyncio.run(ws_mod.searxng_search("192.168.1.23:8888", "台北天氣", client=err_http))
     assert sr403["ok"] is False and "403" in sr403["error"]
 
@@ -2270,7 +2252,7 @@ def test_searxng_search_and_omlx_function_calling(tmp_path: Path, monkeypatch):
     seen_payloads: list[dict] = []
     seen_queries: list[str] = []
 
-    async def fake_searxng(base_url, query, **kwargs):
+    async def fake_searxng(_service, query, **kwargs):
         seen_queries.append(query)
         return {
             "ok": True,
@@ -2281,7 +2263,7 @@ def test_searxng_search_and_omlx_function_calling(tmp_path: Path, monkeypatch):
             "formatted": "搜尋關鍵字：台北天氣\n搜尋結果：\n1. 中央氣象署（cwa.gov.tw）：台北今日 18 到 20 度，陰有短暫雨",
         }
 
-    monkeypatch.setattr("app.engines.omlx_engine.searxng_search", fake_searxng)
+    monkeypatch.setattr(ws_mod.WebSearch, "search", fake_searxng)
 
     class FakeStreamResp:
         def __init__(self, lines: list[str], status_code: int = 200):
@@ -3015,7 +2997,7 @@ def test_unified_search_mode_and_cloud_searxng_function_calling(tmp_path, monkey
     # Mock SearXNG search across all engines
     searx_queries: list[str] = []
 
-    async def _fake_searxng(base_url, query, **kwargs):
+    async def _fake_searxng(_service, query, **kwargs):
         searx_queries.append(query)
         return {
             "ok": True,
@@ -3024,7 +3006,7 @@ def test_unified_search_mode_and_cloud_searxng_function_calling(tmp_path, monkey
             "answers": ["台中 26°C"],
         }
 
-    monkeypatch.setattr(ws_mod, "searxng_search", _fake_searxng)
+    monkeypatch.setattr(ws_mod.WebSearch, "search", _fake_searxng)
 
     async def _fake_tts(*_a, **_kw):
         return b""

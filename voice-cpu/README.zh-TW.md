@@ -5,7 +5,7 @@
 給**沒有 Mac、也沒有獨立顯卡**的使用者提供的純 CPU 語音服務（Kokoro ONNX 合成 ＋ SenseVoice ONNX 辨識），完全獨立於 `gateway/` 之外。沒有啟用時，不會下載任何模型。
 
 - 提供 OpenAI 相容的 API（`/v1/audio/speech`、`/v1/audio/transcriptions`、`/v1/models`）與聲音清單（`/v1/voices`），Gateway 直接用現有的「OpenAI 相容語音服務」連線，不需要新增服務類型。
-- 預設使用 Kokoro **fp16** 模型（檔案大小為完整版的一半，實測 CPU 速度與音質與完整版相當）；也可透過 `--variant fp32`（Windows 是 `-Variant fp32`）或 `VOICE_CPU_KOKORO_VARIANT=fp32` 改用完整版。
+- 預設使用 Kokoro **fp16** 模型（檔案大小為完整版的一半，實測 CPU 速度與音質與完整版相當）。ARM 的機器（Linux 和 Docker）預設使用完整版（fp32），因為使用 fp16 時，很多句子沒有聲音。其他機器也可透過 `--variant fp32`（Windows 是 `-Variant fp32`）或 `VOICE_CPU_KOKORO_VARIANT=fp32` 改用完整版。
 - 可只裝中文、只裝日文、或不裝辨識；未安裝的元件不會下載。英文不用另外裝。
 
 ---
@@ -22,7 +22,7 @@
 
 英文單字的發音來自 eSpeak NG 和 phonemizer（**GPL-3.0**）。它們和其他 Python 套件一起從 PyPI 下載，不在這個 repo 裡。自己使用沒有限制；要散布已經裝好的映像檔時，須遵守 GPL-3.0。
 
-三項全裝（fp16）合計約 **572 MB**，另外需要 Python 套件（下載約 160 MB，安裝後約 600～660 MB）。
+三項全裝（fp16）合計約 **572 MB**（ARM 使用 fp32，約 896 MB），另外需要 Python 套件（下載約 160 MB，安裝後約 600～660 MB）。
 
 ---
 
@@ -65,7 +65,7 @@ cd voice-cpu
 ./uninstall.sh
 ```
 
-語音套件只支援 Python 3.10～3.12。系統的版本不合時（例如 Debian 13 是 3.13），安裝程式會另外下載合適的版本，只放在這個資料夾裡。
+語音套件最新只支援到 Python 3.12，所以安裝程式會下載 3.12，只放在這個資料夾裡，不影響系統原有的。
 設定都在 `voice-cpu/.env`，再次安裝時會沿用精度、位址、埠號和模型的資料夾。改完執行 `systemctl restart watchbot-voice-cpu`；手動啟動的，請關閉後再啟動一次。
 
 ### 方式三：Docker Compose（repo 根目錄）

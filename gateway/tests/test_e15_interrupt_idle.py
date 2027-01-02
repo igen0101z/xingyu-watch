@@ -50,15 +50,19 @@ def _setup_fake_app(monkeypatch: pytest.MonkeyPatch):
         "slow_llm": False,
         "slow_asr": False,
         "cleanup_delay": 0.01,
+        "asr_begun": threading.Event(),
         "cancelled_done": threading.Event(),
         "reply_seq": 0,
     }
 
     async def _fake_text_turn(user_text: str, history_messages, callbacks):
-        await callbacks.on_status("thinking")
-        if state["slow_llm"]:
+        slow = state["slow_llm"]  # before "thinking" is sent: the test goes on at that moment and switches it off for the next question
+        if not slow:
+            await callbacks.on_status("thinking")
+        else:
             state["cancelled_done"].clear()
             try:
+                await callbacks.on_status("thinking")
                 await asyncio.sleep(5.0)
             except asyncio.CancelledError:
                 # Simulate ReplyPipeline.__aexit__ awaiting TTS worker cancellation
@@ -81,6 +85,7 @@ def _setup_fake_app(monkeypatch: pytest.MonkeyPatch):
     async def _fake_transcribe(pcm_bytes: bytes, *, convert_display: bool = True, profile=None):
         if state["slow_asr"]:
             state["cancelled_done"].clear()
+            state["asr_begun"].set()
             try:
                 await asyncio.sleep(5.0)
             except asyncio.CancelledError:
@@ -208,6 +213,7 @@ def test_e15_mid_batch_audio_turn_interrupted_by_audio_start_and_new_text_never_
             watch_ws.send_json({"type": "audio_end"})
             _recv_until(watch_ws, lambda e: e.get("type") == "status" and e.get("state") == "thinking")
 
+            assert state["asr_begun"].wait(timeout=2.0)  # "thinking" comes before that
             watch_ws.send_json({"type": "audio_start", "sample_rate": 16000})
             assert state["cancelled_done"].wait(timeout=2.0), "old batch audio ASR task was not cancelled"
             w_evs = _drain_with_ping(watch_ws)

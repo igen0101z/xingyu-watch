@@ -2,6 +2,8 @@
 import { computed, reactive } from "../vendor/vue.js";
 import { L } from "./lang/index.js";
 
+const NO_UPDATES = { version: "", latest: "", newer: false, url: "", checked_at: 0, watch_app: "", watch_app_url: "" }; // latest: "" until GitHub has told the gateway (C-79)
+
 export const store = reactive({
   page: "",
   part: "", // what comes after the page in the address, such as network in #settings/network
@@ -17,6 +19,7 @@ export const store = reactive({
   rigs: {},
   drawings: { state: "ready", bytes: 0, done: 0, notice_url: "" }, // of the characters that come with it: ready, missing, loading, failed or none
   config: {},
+  updates: NO_UPDATES,
   watchOn: false,
   watches: [],
   pairing: { active: false, until: 0 },
@@ -42,6 +45,9 @@ export function onMessage(type, fn) {
 
 export const watchNow = computed(() => (store.watchOn ? "on" : store.watches.length ? "away" : "off")); // away: we know one, but its app is closed
 
+// Something to update: the gateway, or the app of a watch
+export const toUpdate = computed(() => store.updates.newer || store.watches.some((w) => w.app_is_old));
+
 // Until when a watch can be paired. The Gateway tells how many seconds are left, because the clocks of two machines differ.
 export const pairingOf = (p) => (p?.active ? { active: true, until: Date.now() + (p.expires_in || 0) * 1000 } : { active: false, until: 0 });
 
@@ -61,6 +67,7 @@ export function apply(msg) {
     store.storageWarnings = msg.storage_warnings || [];
     store.inContainer = !!msg.in_container;
     store.firstTime = !!msg.first_time;
+    store.updates = msg.updates || NO_UPDATES; // an older gateway, after going back to it, says nothing
     applyWatches(msg.watches_state, true);
   }
   if (msg.type === "profile_changed") store.activeId = msg.active_id ?? store.activeId; // "" when nobody is left
@@ -73,6 +80,7 @@ export function apply(msg) {
   if (msg.type === "muse_status" && msg.status) store.muse = msg.status;
   if (msg.rigs) store.rigs = msg.rigs;
   if (msg.drawings) store.drawings = msg.drawings;
+  if (msg.type === "updates") store.updates = msg.updates;
   if (msg.config) { store.config = msg.config; store.passwordSet = !!msg.config.console_password_set; }
   if (msg.watch_telemetry) store.telemetry = msg.watch_telemetry;
   if (msg.voice_service_status) store.voice = msg.voice_service_status;

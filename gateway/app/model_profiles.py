@@ -22,6 +22,8 @@ from .storage import InFile, backup_corrupt_file, is_there, load_json_safe, sani
 LlmProvider = Literal["omlx", "gemini", "openai_compat", "anthropic", "muse_bridge"]
 VoicePipeline = Literal["shared_omlx", "custom_omlx", "vllm_omni", "sglang_omni", "openai_audio", "gemini_live"]
 ThinkingLevelPref = Literal["auto_min", "low", "medium", "high"]
+# "searxng" is the search service that is chosen in the settings, whichever that is (C-40). The word stays: an older version
+# sets the whole file of the models aside when it finds one that it does not know
 SearchMode = Literal["off", "native", "searxng"]
 
 LOCAL_LLM_PRESETS = frozenset({"ollama", "lmstudio", "llamacpp", "vllm", "sglang"})

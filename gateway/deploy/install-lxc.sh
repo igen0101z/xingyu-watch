@@ -24,26 +24,68 @@ if command -v apt-get >/dev/null 2>&1; then
 fi
 
 cd "${GATEWAY_DIR}"
-# The Gateway needs Python 3.11. A virtual environment has the version of the Python that made it, so an older system
-# (Ubuntu 22.04 has 3.10) gets a Python of its own inside this folder; the system's Python stays as it is.
-new_enough() { "$1" -c 'import sys; sys.exit(sys.version_info < (3, 11))' 2>/dev/null; }
-# When making it was interrupted, it has no pip yet, and it is made again.
-if ! new_enough .venv/bin/python || ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
-  rm -rf .venv
-  if new_enough python3; then
-    python3 -m venv .venv
-  else
-    echo "[XingYu] XingYu needs Python 3.11 or later, and this system has $(python3 --version). Downloading Python 3.11 into this folder (about 30 MB)..."
-    rm -rf .uv
-    python3 -m venv .uv
-    .uv/bin/pip install --quiet --upgrade pip uv
-    UV_PYTHON_INSTALL_DIR="${GATEWAY_DIR}/.python" .uv/bin/uv venv --quiet --seed --managed-python --python 3.11 .venv
-    rm -rf .uv
+# Always the version that was tested. Older than 3.11, nobody would get an answer.
+PYTHON="3.14.11"
+OLDEST="3.11"
+# These lines are the same in gateway/deploy/install-lxc.sh and voice-cpu/install.sh. They leave here a .venv with exactly this
+# version of Python and the packages of requirements.txt. That Python is downloaded into this folder whatever the system has,
+# and the one of the system stays as it is.
+# The version of .venv, or nothing when there is none that works. One that was interrupted while it was made has no pip.
+venv_version() {
+  if .venv/bin/python -m pip --version >/dev/null 2>&1; then .venv/bin/python -c 'import platform; print(platform.python_version())'; fi
+}
+# While .venv is replaced, the one from before is .venv-before. The new one is complete once xingyu-ready is in it.
+unfinished() { [ -e .venv-before ] && [ ! -e .venv/xingyu-ready ]; }
+restore_venv() { if unfinished; then rm -rf .venv && mv .venv-before .venv; fi; }
+new_venv() {
+  if [ -e .venv ] && [ ! -w .venv ]; then
+    echo "[XingYu] ${PWD}/.venv belongs to another user. To update it, run this again as that user, or with sudo." >&2
+    return 1
   fi
-fi
+  echo "[XingYu] Downloading Python ${PYTHON} into this folder (about 50 MB)..."
+  rm -rf .uv && python3 -m venv .uv && .uv/bin/pip install --quiet --disable-pip-version-check "uv==0.14.0" &&
+    .uv/bin/uv python install --quiet --no-bin "${PYTHON}" || return 1
+  # Nothing has changed until here. From now on the one from before comes back when this is interrupted, such as by a lost
+  # connection. The service would miss its files while they are replaced, so it is stopped, and started again in the end.
+  # A lost connection sends its signal twice. The second one may not stop what the first one has started.
+  trap 'trap "" HUP INT TERM; restore_venv || true; if [ -n "${STOPPED}" ]; then systemctl start "${SERVICE_NAME}"; fi' EXIT
+  if [ "$(id -u)" -eq 0 ] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    STOPPED="yes"
+    systemctl stop "${SERVICE_NAME}" || return 1
+  fi
+  rm -rf .venv-before && if [ -e .venv ]; then mv .venv .venv-before; fi || return 1
+  if ! .uv/bin/uv venv --quiet --seed --managed-python --python "${PYTHON}" .venv; then
+    rm -rf .python/cpython-"${PYTHON}"-*  # uv does not repair a damaged one
+    return 1
+  fi
+}
+# The one from before is used when it is new enough. Otherwise this is the end.
+use_venv_from_before() {
+  echo "[XingYu] Python ${PYTHON} could not be installed. See the messages above." >&2
+  restore_venv
+  local now
+  now="$(venv_version)"
+  if [ -z "${now}" ] || [ "$(printf '%s\n' "${OLDEST}" "${now}" | sort -V | head -n 1)" != "${OLDEST}" ]; then
+    echo "[XingYu] Check the network, then run this again." >&2
+    exit 1
+  fi
+  echo "[XingYu] Python ${now} is used for now. The next time, it is tried again."
+}
+install_packages() { .venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements.txt; }
 
-.venv/bin/python -m pip install --quiet --upgrade pip
-.venv/bin/python -m pip install --quiet -r requirements.txt
+export UV_PYTHON_INSTALL_DIR="${PWD}/.python"
+STOPPED=""
+restore_venv  # the last time was interrupted
+if [ "$(venv_version)" != "${PYTHON}" ] && ! new_venv; then use_venv_from_before; fi
+echo "[XingYu] Installing the Python packages..."
+if ! install_packages; then
+  if ! unfinished; then exit 1; fi
+  use_venv_from_before
+  install_packages
+fi
+if [ "$(venv_version)" = "${PYTHON}" ]; then touch .venv/xingyu-ready; fi
+rm -rf .venv-before .uv || true
+# The end of these lines
 
 mkdir -p "${GATEWAY_DIR}/data"
 # API keys, conversations and memories: not for the other users of this computer. A folder from another computer can refuse it.

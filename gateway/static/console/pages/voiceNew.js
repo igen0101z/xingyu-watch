@@ -1,5 +1,5 @@
 // Dialog for creating a new reusable Voice Profile.
-import { reactive, ref } from "../../vendor/vue.js";
+import { computed, reactive, ref } from "../../vendor/vue.js";
 import { api, toast } from "../api.js";
 import { Pop } from "../components/Pop.js";
 import { L, spoken } from "../lang/index.js";
@@ -28,6 +28,7 @@ export const VoiceNew = {
       preset: { ...PRESET_VOICES },
       id: "",
     });
+    const typed = computed(() => !!f.name.trim() || !!f.id.trim());
     const problem = ref("");
     const busy = ref(false);
 
@@ -59,10 +60,10 @@ export const VoiceNew = {
       }
     }
 
-    return { L, W, C, store, SOURCE_IDS, f, problem, busy, submit };
+    return { L, W, C, store, SOURCE_IDS, f, typed, problem, busy, submit };
   },
   template: /* html */ `
-    <pop v-slot="{ close }" :title="C.title" :keep="!!f.name.trim() || !!f.id.trim()" @close="$emit('close')">
+    <pop v-slot="{ close }" :title="C.title" :keep="typed" asks @close="$emit('close')">
       <form @submit.prevent="submit">
         <label>
           <span>{{ C.name }}</span>

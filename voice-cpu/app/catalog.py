@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import platform
 import shutil
 import ssl
 import sys
@@ -61,8 +62,14 @@ class ComponentSpec:
         return sum(a.size_bytes for a in self.artifacts)
 
 
+def usual_variant() -> str:
+    """What is used when nobody chose. Newer ARM processors really compute in half precision, and then many
+    sentences have no sound, in every language. Other processors make full precision of it first (C-86)."""
+    return "fp32" if platform.machine().lower() in ("aarch64", "arm64") else "fp16"
+
+
 def build_catalog(kokoro_variant: str = "fp16") -> dict[str, ComponentSpec]:
-    """Build the official pinned model catalog for `fp16` (default) or `fp32` Kokoro weights."""
+    """Build the official pinned model catalog for `fp16` or `fp32` Kokoro weights."""
     variant = (kokoro_variant or "fp16").strip().lower()
     if variant not in VALID_KOKORO_VARIANTS:
         raise ValueError(f"Unsupported kokoro_variant: {kokoro_variant!r} (expected fp16 or fp32)")
@@ -214,6 +221,7 @@ def _safe_extract_tar_bz2(tar_path: Path, dest_dir: Path) -> None:
             target = (dest_resolved / member.name).resolve()
             if target != dest_resolved and dest_resolved not in target.parents:
                 raise ValueError(f"Refusing to extract archive member outside target dir: {member.name}")
+        tf.extraction_filter = getattr(tarfile, "data_filter", None)  # the Python 3.11.2 of Debian 12 has none
         tf.extractall(dest_resolved)
 
 
@@ -426,17 +434,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_plan = sub.add_parser("plan", help="Show what will be downloaded, sizes, and licenses without downloading.")
     p_plan.add_argument("--components", default="asr,zh,ja")
-    p_plan.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_plan.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default=usual_variant())
 
     p_inst = sub.add_parser("install", help="Download and SHA-256 verify selected components.")
     p_inst.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))
     p_inst.add_argument("--components", default="asr,zh,ja")
-    p_inst.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_inst.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default=usual_variant())
     p_inst.add_argument("--yes", action="store_true", help="Skip interactive confirmation prompt.")
 
     p_stat = sub.add_parser("status", help="Show installed components as JSON.")
     p_stat.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))
-    p_stat.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default="fp16")
+    p_stat.add_argument("--variant", type=str.lower, choices=VALID_KOKORO_VARIANTS, default=usual_variant())
 
     p_rm = sub.add_parser("uninstall", help="Remove installed components.")
     p_rm.add_argument("--models-dir", default=str(Path(__file__).resolve().parent.parent / "models"))

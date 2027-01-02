@@ -102,9 +102,8 @@ def test_wear_app_security_and_build_hygiene_static_checks() -> None:
     assert (wear_root / "gradle/wrapper/gradle-wrapper.jar").is_file()
 
     # Dependencies (#24) & NOTICE (#29)
-    reqs = (GATEWAY_DIR / "requirements.txt").read_text(encoding="utf-8")
+    reqs = (GATEWAY_DIR / "requirements.in").read_text(encoding="utf-8")
     assert "numpy>=" in reqs
     assert "pytest" not in reqs
     assert (GATEWAY_DIR / "requirements-dev.txt").is_file()
-    assert (GATEWAY_DIR / "requirements.lock").is_file()
     assert (repo_root / ".github/workflows/ci.yml").is_file()

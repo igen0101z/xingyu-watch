@@ -43,6 +43,12 @@ def nobody() -> str:
         return f"http://127.0.0.1:{s.getsockname()[1]}/v1"
 
 
+def test_which_size_the_speech_models_have_is_left_to_the_service() -> None:
+    """On ARM it takes the full ones: the half-sized ones give no sound for many sentences there (C-86)."""
+    for place, line in (("docker-compose.yml", "VOICE_CPU_KOKORO_VARIANT=${VOICE_CPU_KOKORO_VARIANT:-}"), ("voice-cpu/.env.example", "VOICE_CPU_KOKORO_VARIANT=")):
+        assert [text.strip().removeprefix("- ") for text in (GATEWAY.parent / place).read_text(encoding="utf-8").splitlines() if "KOKORO_VARIANT=" in text] == [line]
+
+
 def test_the_name_for_the_host_is_the_one_that_compose_adds(docker: None) -> None:
     assert f'"{DOCKER_HOST}:host-gateway"' in (GATEWAY.parent / "docker-compose.yml").read_text(encoding="utf-8")
     assert beside("http://127.0.0.1:11434/v1") == f"http://{DOCKER_HOST}:11434/v1"
@@ -181,20 +187,17 @@ def test_only_a_service_that_was_not_reached_comes_with_advice(docker: None) -> 
 
 def test_windows_needs_no_python_of_its_own() -> None:
     script = (SCRIPTS / "windows-python.ps1").read_text(encoding="utf-8-sig")
-    get, use = script.index("function Get-Uv"), script.index('& ".uv\\uv.exe" venv')
+    get, use = script.index("function Get-Uv"), script.index("Invoke-Uv python install")
     assert re.search(r'\$UvUrl = "https://github\.com/astral-sh/uv/releases/download/\d+\.\d+\.\d+/', script), "always the version that was checked"
     assert re.search(r'\$UvHash = "[0-9a-f]{64}"', script)
     assert get < script.index("Get-FileHash") < script.index("-ne $UvHash") < script.index("ExtractToDirectory") < use, "checked before it runs"
-    start = (GATEWAY / "run.ps1").read_text(encoding="utf-8-sig")
-    before = start[start.index("$Installed = Get-PythonVersion"):start.index("New-VenvWithPython $GatewayDir")]
-    assert "exit 1" not in before, "without a Python it goes on"
 
 
 @pytest.mark.skipif(not shutil.which("powershell"), reason="needs Windows PowerShell")
 def test_unpacking_needs_no_texts_in_the_language_of_the_user(tmp_path: Path) -> None:
     """C-82: `Expand-Archive` cannot be loaded where Windows has no texts for it in that language, such as English on a Chinese Windows."""
     script = (SCRIPTS / "windows-python.ps1").read_text(encoding="utf-8-sig")
-    get = script[script.index("function Get-Uv"):script.index("# Makes .venv in $Folder")]
+    get = script[script.index("function Get-Uv"):script.index("function Invoke-Uv")]
     folder = tmp_path / "my [new] files"
     folder.mkdir()
     with zipfile.ZipFile(tmp_path / "uv.zip", "w") as z:

@@ -160,10 +160,10 @@ def test_am1_linux_pairing_script_hardening():
 
 
 def test_am3_cryptography_and_certifi_declared_explicitly():
-    """A-M3: cryptography and certifi are direct dependencies in requirements.txt and pinned in requirements.lock."""
+    """A-M3: cryptography and certifi are direct dependencies in requirements.in and pinned in requirements.txt."""
     req_lines = [
         line.strip().lower()
-        for line in (REPO_ROOT / "gateway" / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        for line in (REPO_ROOT / "gateway" / "requirements.in").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
     assert any(line.startswith("cryptography") for line in req_lines)
@@ -171,7 +171,7 @@ def test_am3_cryptography_and_certifi_declared_explicitly():
 
     lock_lines = [
         line.strip().lower()
-        for line in (REPO_ROOT / "gateway" / "requirements.lock").read_text(encoding="utf-8").splitlines()
+        for line in (REPO_ROOT / "gateway" / "requirements.txt").read_text(encoding="utf-8").splitlines()
         if line.strip() and not line.strip().startswith("#")
     ]
     assert any(line.startswith("cryptography==") for line in lock_lines)

@@ -43,6 +43,7 @@
 
 - **會動的角色**：會眨眼、看向你、跟著聲音張嘴。附七個角色模板，也可以自己建立角色、匯入立繪。
 - **自由選擇模型**：本機的 Ollama、LM Studio、oMLX、llama.cpp、vLLM、SGLang，或雲端的 Gemini、Claude、DeepSeek、Grok、GLM、OpenAI、OpenRouter 和其他相容的服務。Gemini Live 和 Meta Muse 為 Beta。
+- **網路搜尋**：有些模型有內建的搜尋，其他模型可以使用 Tavily 或自行架設的 SearXNG。
 - **三種語言，自己的聲音**：說中文、日語或英語，字幕可以是另一種語言。聲音可以用一段錄音複製、用文字描述，或使用內建的。
 - **長期記憶和工具**：自動整理值得記住的事，隨時可以查看、修改和刪除。對話紀錄保留每個角色最近的 120 則。也能連接 Google 日曆、Home Assistant 和其他 MCP 工具。
 
@@ -97,6 +98,7 @@ docker compose logs watchbot-gateway
 | 接下來 | |
 |---|---|
 | [加上語音](docs/INSTALL.zh-TW.md#語音) | 沒有顯示卡也能使用 |
+| [加上網路搜尋](docs/INSTALL.zh-TW.md#網路搜尋) | 給沒有內建搜尋的模型使用 |
 | [連接手錶](docs/INSTALL.zh-TW.md#手錶) | Wear OS 3 以上的圓形手錶。在 Galaxy Watch 8，以及 Wear OS 3、4、6 的模擬器上試過 |
 | [從外面連線、忘記金鑰](docs/INSTALL.zh-TW.md#存取金鑰和安全性) | HTTPS、VPN、重新產生金鑰 |
 
@@ -106,7 +108,7 @@ docker compose logs watchbot-gateway
 
 ## 開發
 
-需要 Python 3.11 以上。
+需要 Python 3.14。
 
 ```bash
 cd gateway
@@ -132,7 +134,6 @@ pytest tests -q -n 4
 
 想做的方向，不保證時間。
 
-- 選用的 SearXNG，和 `voice-cpu` 一樣可以加裝
 - 群組對話：和多個角色一起聊天
 - 手機 App：不必另外架設 Gateway 也能使用
 - 支援 watchOS

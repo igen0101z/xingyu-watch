@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -133,7 +134,9 @@ def test_a_download_leaves_what_was_brought_in_meanwhile(tmp_path: Path, monkeyp
 
     def write(self: Path, data: bytes) -> int:
         if self.name == "rig.json" and self.parent.name == ".qianwen.new":  # this very moment
-            rigs.import_pngs("qianwen", [("mine.png", picture())])
+            someone = threading.Thread(target=rigs.import_pngs, args=("qianwen", [("mine.png", picture())]), daemon=True)
+            someone.start()
+            someone.join(5)  # it does not have to wait until all of them are written
         return real(self, data)
 
     monkeypatch.setattr(Path, "write_bytes", write)

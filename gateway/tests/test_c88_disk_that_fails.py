@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import fnmatch
 import json
 import os
 import shutil
@@ -140,6 +141,72 @@ def test_a_conversation_stays_when_the_disk_fails(world, failing: Failing, times
     assert [m["text"] for m in json.loads((folder / files[0]).read_bytes())] == texts(again)
     assert set(json.loads(before[files[1]])) <= set(json.loads((folder / files[1]).read_bytes()))
     assert again.get_session_summary("qianwen")["summary"] == "聊過秘密"
+
+
+def not_listed(m: pytest.MonkeyPatch, folder: Path, times: int) -> None:
+    """What is in the folder cannot be read for some time. As from Python 3.13, `Path.glob()` keeps that to itself."""
+    left = [times]
+
+    def fails(real):
+        def ask(path=".", *a):
+            if isinstance(path, (str, os.PathLike)) and Path(path) == folder and left[0] > 0:
+                left[0] -= 1
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path, *a)
+
+        return ask
+
+    def glob(path: Path, pattern: str, **_kw) -> list[Path]:
+        try:
+            return [path / name for name in fnmatch.filter(os.listdir(path), pattern)]
+        except OSError:
+            return []
+
+    m.setattr(os, "listdir", fails(os.listdir))
+    m.setattr(os, "scandir", fails(os.scandir))
+    m.setattr(Path, "glob", glob)
+
+
+@pytest.mark.parametrize("times", [1, 2, 3, 4, ALWAYS])
+def test_the_only_copy_stays_when_nobody_can_say_what_is_in_the_folder(world, monkeypatch: pytest.MonkeyPatch, times: int) -> None:  # noqa: F811
+    """After a power cut the copy was not seen, the next words were written to a new file, and with the next start the copy went."""
+    client, ctx = world
+    folder = talked(ctx)
+    before = texts(ctx.hub)
+    put_aside(folder)
+    with monkeypatch.context() as m:
+        not_listed(m, folder, times)
+        again = AppContext().hub
+        asyncio.run(again.add_message("user", "再說一句", profile_id="qianwen"))
+        assert again.unsaved or times != ALWAYS  # and the console says so
+    assert texts(again) == [*before, "再說一句"] and not again.unsaved
+    for _ in range(2):
+        last = AppContext().hub
+        assert texts(last) == [*before, "再說一句"] and last.get_session_summary("qianwen")["summary"] == "聊過秘密"
+    assert not list(folder.glob(".*.tmp"))
+
+
+def test_clearing_says_so_when_it_cannot_see_what_else_there_is(world, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """It said that all of it was gone, and a backup with the conversation in it stayed."""
+    client, ctx = world
+    folder = talked(ctx)
+    backup = folder / "history_qianwen.json.corrupt-20270101-000000-abcd"
+    backup.write_text("我的秘密", encoding="utf-8")
+    with monkeypatch.context() as m:
+        not_listed(m, folder, ALWAYS)
+        with pytest.raises(storage.StoreUnavailableError):
+            asyncio.run(ctx.hub.clear_history("qianwen"))
+    assert texts(AppContext().hub)[0] == "我的秘密"
+    asyncio.run(ctx.hub.clear_history("qianwen"))
+    assert not backup.exists()
+
+
+def test_a_damaged_file_is_backed_up_although_nobody_can_say_what_is_in_the_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "watches.json"
+    file.write_text("{", encoding="utf-8")
+    not_listed(monkeypatch, tmp_path, 1)
+    kept = storage.backup_corrupt_file(file, ValueError("damaged"))
+    assert kept is not None and kept.read_text(encoding="utf-8") == "{"
 
 
 @pytest.mark.parametrize("about", ["", ".gone"])

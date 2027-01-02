@@ -22,7 +22,10 @@ class Line:
 
     def __init__(self, ws) -> None:
         self.ws = ws
-        assert ws.receive_json()["type"] == "welcome"
+        for _ in range(5):  # what goes on meanwhile is told to everybody, and can come first
+            if (first := ws.receive_json()["type"]) == "welcome":
+                break
+        assert first == "welcome"
 
     def send(self, type_: str, **more: Any) -> None:
         self.ws.send_json({"type": type_, **more})
@@ -94,7 +97,7 @@ class World:
 def world(monkeypatch: pytest.MonkeyPatch):
     """A model that thinks until it is let go, and answers "A" plus the question."""
     app = create_app()
-    turns: dict[str, Any] = {"think": 0.0, "look_up": 0.0, "let_go": 0.0, "seconds": 0.02, "asked": [], "running": 0, "most": 0}
+    turns: dict[str, Any] = {"think": 0.0, "look_up": 0.0, "let_go": 0.0, "seconds": 0.02, "asked": [], "running": 0, "most": 0, "until_stopped": ()}
 
     async def reply(text: str, history, callbacks):
         turns["asked"].append((text, [m["content"] for m in history if m["role"] != "system"]))
@@ -102,7 +105,7 @@ def world(monkeypatch: pytest.MonkeyPatch):
         turns["most"] = max(turns["most"], turns["running"])
         try:
             await callbacks.on_status("thinking")
-            await asyncio.sleep(turns["think"])
+            await asyncio.sleep(4 if text.split("\n")[0] in turns["until_stopped"] else turns["think"])
             await callbacks.on_subtitle("回答", False, True)
             await callbacks.on_audio_start(24000)
             await callbacks.on_audio_chunk(b"\x01\x00" * int(24000 * turns["seconds"]))
@@ -579,7 +582,7 @@ def test_an_answer_by_http_does_not_come_back_after_clearing(world: World) -> No
 
 
 def test_by_http_or_not_only_one_answer_is_made_at_a_time(world: World) -> None:
-    world.turns["think"] = 0.6
+    world.turns["until_stopped"] = ("先問的", "第三句")  # 0.6 s were not enough on a busy computer: the next question came after the answer
     with world.line() as web, world.line("watch") as watch:
         asking, got = by_http(world, "先問的")
         web.send("text", text="後問的")
@@ -588,7 +591,7 @@ def test_by_http_or_not_only_one_answer_is_made_at_a_time(world: World) -> None:
         asking.join(5)
         assert got[0]["ok"] is False and world.turns["most"] == 1 and world.said() == ["先問的", "後問的", "回答"]
         web.send("text", text="第三句")
-        time.sleep(0.2)
+        world.wait_until_said(4)
         asking, got = by_http(world, "第四句")
         asking.join(5)
         assert got[0]["ok"] is True and world.turns["most"] == 1 and world.said()[3:] == ["第三句", "第四句", "回答"]

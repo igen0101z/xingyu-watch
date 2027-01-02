@@ -3,7 +3,9 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager
 import logging
+import re
 from typing import Any
+from urllib.parse import unquote_plus
 
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -38,6 +40,32 @@ logging.basicConfig(
 )
 for name in ("httpx", "httpx2"):  # they write down every address, and that of a web search has the question in it (C-52)
     logging.getLogger(name).setLevel(logging.WARNING)
+
+_NAME_IN_ADDRESS_RE = re.compile(r"[?&]([^?&=\s]+)=")
+_VALUE_IN_ADDRESS_RE = re.compile(r"[^&\s]+")
+# What the name ends with. "key" has to be a word of its own, or stand behind one of these: a hotkey or a monkey is no secret
+_SECRET_NAME_RE = re.compile(r"(?:token|secret|password|ticket|(?:(?<![a-z])|api|auth|access|secret|private)key)[\W\d_]*$", re.IGNORECASE)
+
+
+def _hidden(address: str) -> str:
+    parts, at = [], 0
+    for name in _NAME_IN_ADDRESS_RE.finditer(address):
+        # `to%6Ben` is `token` for whoever reads the address
+        if name.start() >= at and _SECRET_NAME_RE.search(unquote_plus(name[1])) and (value := _VALUE_IN_ADDRESS_RE.match(address, name.end())):
+            parts += address[at:name.end()], "***"
+            at = value.end()
+    return "".join(parts) + address[at:]
+
+
+def without_keys(record: logging.LogRecord) -> bool:
+    """A program can connect with the access key in the address (`?token=`), and uvicorn writes down every address (C-59)."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(_hidden(arg) if isinstance(arg, str) else arg for arg in record.args)
+    return True
+
+
+for name in ("uvicorn.access", "uvicorn.error"):  # the second one is for connections
+    logging.getLogger(name).addFilter(without_keys)
 logger = logging.getLogger("watchbot.gateway")
 
 STATIC_DIR = GATEWAY_DIR / "static"
@@ -70,7 +98,9 @@ def create_app() -> FastAPI:
         mc = getattr(_app.state, "muse_client", None)
         if mc is not None and mc.is_paired():
             await mc.start()
+        ctx.updates.start()
         yield
+        await ctx.updates.stop()
         await ctx.drawings.stop()
         if mc is not None:
             await mc.stop()

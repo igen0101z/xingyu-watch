@@ -22,7 +22,7 @@ from .config import DATA_DIR
 from .lang import tr
 from .profiles import annotate_user_message_with_time
 from .spoken import Reply, for_pages, from_text
-from .storage import StoreUnavailableError, atomic_write_json, backup_corrupt_file, backups_of, is_there, load_json_safe, note_that_it_is_gone, remove_for_good, set_aside
+from .storage import StoreUnavailableError, atomic_write_json, backup_corrupt_file, backups_of, in_folder, is_there, load_json_safe, note_that_it_is_gone, remove_for_good, set_aside
 
 logger = logging.getLogger("watchbot.session")
 
@@ -60,7 +60,7 @@ def _from_file(item: Any, profile_id: str) -> ChatMessage | None:
 
 def _copies_of(path: Path) -> list[Path]:
     """What was left of this file under other names (`set_aside`, or a power cut while it was written)."""
-    return [left for left in path.parent.glob(f".{path.name}.*.tmp") if A_COPY.fullmatch(left.name)]
+    return [left for left in in_folder(path.parent, f".{path.name}.*.tmp") if A_COPY.fullmatch(left.name)]
 
 
 def _whole(path: Path) -> Any:
@@ -118,14 +118,22 @@ class SessionHub:
 
         ours = None if known is None else {self._history_path(pid).name for pid in known}
         kinds = ("history", "summary", "spoken")  # the conversation first: the others are nothing without it
+        try:
+            copies = [left for left in in_folder(DATA_DIR, ".*.tmp") if A_COPY.fullmatch(left.name)]
+            notes = [*in_folder(DATA_DIR, "*.gone"), *in_folder(DATA_DIR, "*.going")]
+        except OSError as exc:
+            logger.warning("Nobody knows what was left of the conversations, so nothing is written to them until that is clear: %s", exc)
+            self._in_doubt.update(path for pid in ([self._active_profile_id] if known is None else known) for path in self._files_of(pid))
+            return
         for kind in kinds:
-            for name in sorted({left.name[1:].rsplit(".", 3)[0] for left in DATA_DIR.glob(f".{kind}_*.tmp") if A_COPY.fullmatch(left.name)}):
+            for name in sorted({left.name[1:].rsplit(".", 3)[0] for left in copies if left.name.startswith(f".{kind}_")}):
                 if ours is None or name.replace(kind, "history", 1) in ours:
                     self._sort_out(DATA_DIR / name)
                 else:
-                    for left in _copies_of(DATA_DIR / name):
-                        remove_for_good(left)
-        for note in [*DATA_DIR.glob("*.gone"), *DATA_DIR.glob("*.going")]:
+                    for left in copies:
+                        if left.name.startswith(f".{name}."):
+                            remove_for_good(left)
+        for note in notes:
             about = note.with_suffix("")
             if not (A_COPY.fullmatch(about.name) or A_BACKUP.fullmatch(about.name)):
                 continue  # somebody else's file can end like that too (C-71)

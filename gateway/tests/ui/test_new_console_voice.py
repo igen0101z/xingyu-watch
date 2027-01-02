@@ -64,6 +64,14 @@ def _start_fake_voice_cpu():
     return srv, srv.server_address[1]
 
 
+def test_the_services_can_be_chosen_although_a_request_fails(server, open_page) -> None:
+    """They come with the first message. The page asked for them once more, and had none to choose from when that failed."""
+    page = open_page(server, "settings/voice", allow=("ERR_FAILED",), first=lambda page: page.route("**/api/voice-providers", lambda route: route.abort()))
+    services = page.locator("section.group").filter(has=page.get_by_role("heading", name="共用語音服務")).get_by_label(re.compile("服務類型"))
+    expect(services.locator("option")).to_have_count(len(server.api("/api/voice-providers")["providers"]) + 2)  # and the one on this computer, and none
+    expect(services).to_have_value("omlx")
+
+
 def test_voice_providers_switch_impact_test_unsaved_and_backup(server, open_page, ai) -> None:
     page = open_page(server, "settings/voice")
     expect(page.get_by_role("heading", name="語音", exact=True)).to_be_visible()

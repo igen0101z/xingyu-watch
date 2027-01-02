@@ -41,8 +41,8 @@ body:
     id: version
     attributes:
       label: Version / 版本
-      description: The release, or the result of `git log -1 --format=%h` in the `xingyu-watch` folder. / Release 的版本，或在 `xingyu-watch` 資料夾執行 `git log -1 --format=%h` 的結果。
-      placeholder: 0.9.1
+      description: Shown in the web console under Settings → About. / 在網頁控制台的「設定 → 關於」。
+      placeholder: 0.9.2
     validations:
       required: true
   - type: input

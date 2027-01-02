@@ -43,6 +43,7 @@ The same characters and the same memories, on a computer, tablet or phone.
 
 - **Characters that move**: they blink, look at you and move their lips as they speak. Seven character templates are included, and you can make your own characters and import your own avatars.
 - **Any model you like**: local ones with Ollama, LM Studio, oMLX, llama.cpp, vLLM or SGLang, or Gemini, Claude, DeepSeek, Grok, GLM, OpenAI, OpenRouter and other compatible services. Gemini Live and Meta Muse are in beta.
+- **Web search**: some models have it built in, and the others can use Tavily or your own SearXNG.
 - **Three languages, your own voices**: characters speak Chinese, Japanese or English, with subtitles in another language if you want. Clone a voice from a recording, describe one, or use a built-in one.
 - **Long-term memory and tools**: things worth remembering are saved automatically, and you can view, edit and delete them at any time. The conversation itself is kept for the last 120 messages with each character. Connect Google Calendar, Home Assistant and other MCP tools.
 
@@ -97,6 +98,7 @@ docker compose logs watchbot-gateway
 | Next | |
 |---|---|
 | [Add speech](docs/INSTALL.md#speech) | Works without a graphics card too |
+| [Add web search](docs/INSTALL.md#web-search) | For models that cannot search by themselves |
 | [Connect a watch](docs/INSTALL.md#watch) | A round watch with Wear OS 3 or later. Tested on a Galaxy Watch 8, and in emulators with Wear OS 3, 4 and 6 |
 | [Connect from outside, forgotten key](docs/INSTALL.md#access-key-and-security) | HTTPS, VPN, generating a new key |
 
@@ -106,7 +108,7 @@ XingYu has no cloud of its own and collects no usage data. Conversations, memori
 
 ## Development
 
-Requires Python 3.11 or later.
+Requires Python 3.14.
 
 ```bash
 cd gateway
@@ -132,7 +134,6 @@ pytest tests -q -n 4
 
 Where XingYu may go next, with no promises on timing.
 
-- Optional SearXNG, added the same way as `voice-cpu`
 - Group chats with several characters
 - A phone app that also works without a separate Gateway
 - watchOS support

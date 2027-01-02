@@ -18,13 +18,18 @@ PORT="${PORT:-18766}"
 HOST="${VOICE_CPU_HOST:-$(from_env VOICE_CPU_HOST)}"
 HOST="${HOST:-127.0.0.1}"
 VARIANT="${VOICE_CPU_KOKORO_VARIANT:-$(from_env VOICE_CPU_KOKORO_VARIANT)}"
-VARIANT="${VARIANT:-fp16}"
+# The same as usual_variant() in app/catalog.py: on ARM the half-sized models give no sound for many sentences
+case "$(uname -m)" in aarch64|arm64) USUAL=fp32 ;; *) USUAL=fp16 ;; esac
+VARIANT="${VARIANT:-${USUAL}}"
 MODELS_DIR="${VOICE_CPU_MODELS_DIR:-}"
 if [ -z "${MODELS_DIR}" ]; then
   MODELS_DIR="$(from_env VOICE_CPU_MODELS_DIR)"
   # After this folder was moved, .env still has the old place, and the models are here
   if [ -z "${MODELS_DIR}" ] || { [ ! -d "${MODELS_DIR}" ] && [ -d "${SCRIPT_DIR}/models" ]; }; then MODELS_DIR="${SCRIPT_DIR}/models"; fi
 fi
+# The newest that misaki supports, which turns text into sounds
+PYTHON="3.12.16"
+OLDEST="3.11"
 COMPONENTS=""
 ASSUME_YES=0
 SETUP_SYSTEMD=1
@@ -35,7 +40,7 @@ Usage: ./install.sh [options]
 
 Options:
   --components <list>   Components to install, separated by commas: asr, zh, ja, or all
-  --variant <fp16|fp32> Precision of the Kokoro models (default: fp16, about half the size)
+  --variant <fp16|fp32> Precision of the Kokoro models (default: fp16, about half the size; fp32 on ARM)
   --host <ip>           Address to listen on (default: 127.0.0.1; use 0.0.0.0 if the Gateway is on another host)
   --port <port>         Port to listen on (default: 18766)
   --no-systemd          Set up the environment and models only, without a systemd service
@@ -49,7 +54,7 @@ USAGE
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --components) COMPONENTS="${2:-}"; shift 2 ;;
-    --variant) VARIANT="${2:-fp16}"; shift 2 ;;
+    --variant) VARIANT="${2:-${USUAL}}"; shift 2 ;;
     --host) HOST="${2:-127.0.0.1}"; shift 2 ;;
     --port) PORT="${2:-18766}"; shift 2 ;;
     --no-systemd) SETUP_SYSTEMD=0; shift ;;
@@ -127,6 +132,7 @@ fi
 # Show exactly what will be downloaded, and ask, BEFORE anything is installed
 cd "${SCRIPT_DIR}"
 python3 -m app.catalog plan --components "${COMPONENTS}" --variant "${VARIANT}"
+if ! compgen -G ".python/cpython-${PYTHON}-*" >/dev/null; then echo "  Python ${PYTHON}: about 50 MB, into this folder only"; fi
 echo "  Python packages: about 160 MB to download, 600 MB once installed"
 
 if [ "${ASSUME_YES}" -ne 1 ]; then
@@ -147,24 +153,65 @@ if command -v apt-get >/dev/null 2>&1 && is_root; then
   apt-get install -y -qq python3-venv python3-pip
 fi
 
-# misaki, which turns text into sounds, supports Python 3.10 to 3.12. Newer systems (Debian 13 has 3.13)
-# get a Python of their own inside this folder; the system's Python stays as it is.
-if [ ! -x .venv/bin/python ]; then
-  echo "[voice-cpu] Creating the virtual environment ${SCRIPT_DIR}/.venv ..."
-  if python3 -c 'import sys; sys.exit(not (3, 10) <= sys.version_info[:2] <= (3, 12))'; then
-    python3 -m venv .venv
-  else
-    echo "[voice-cpu] The speech packages do not support this system's $(python3 --version). Downloading Python 3.12 into this folder (about 30 MB)..."
-    python3 -m venv .uv
-    .uv/bin/pip install --quiet --upgrade pip uv
-    UV_PYTHON_INSTALL_DIR="${SCRIPT_DIR}/.python" .uv/bin/uv venv --quiet --seed --python 3.12 .venv
-    rm -rf .uv
+# These lines are the same in gateway/deploy/install-lxc.sh and voice-cpu/install.sh. They leave here a .venv with exactly this
+# version of Python and the packages of requirements.txt. That Python is downloaded into this folder whatever the system has,
+# and the one of the system stays as it is.
+# The version of .venv, or nothing when there is none that works. One that was interrupted while it was made has no pip.
+venv_version() {
+  if .venv/bin/python -m pip --version >/dev/null 2>&1; then .venv/bin/python -c 'import platform; print(platform.python_version())'; fi
+}
+# While .venv is replaced, the one from before is .venv-before. The new one is complete once xingyu-ready is in it.
+unfinished() { [ -e .venv-before ] && [ ! -e .venv/xingyu-ready ]; }
+restore_venv() { if unfinished; then rm -rf .venv && mv .venv-before .venv; fi; }
+new_venv() {
+  if [ -e .venv ] && [ ! -w .venv ]; then
+    echo "[XingYu] ${PWD}/.venv belongs to another user. To update it, run this again as that user, or with sudo." >&2
+    return 1
   fi
-fi
+  echo "[XingYu] Downloading Python ${PYTHON} into this folder (about 50 MB)..."
+  rm -rf .uv && python3 -m venv .uv && .uv/bin/pip install --quiet --disable-pip-version-check "uv==0.14.0" &&
+    .uv/bin/uv python install --quiet --no-bin "${PYTHON}" || return 1
+  # Nothing has changed until here. From now on the one from before comes back when this is interrupted, such as by a lost
+  # connection. The service would miss its files while they are replaced, so it is stopped, and started again in the end.
+  # A lost connection sends its signal twice. The second one may not stop what the first one has started.
+  trap 'trap "" HUP INT TERM; restore_venv || true; if [ -n "${STOPPED}" ]; then systemctl start "${SERVICE_NAME}"; fi' EXIT
+  if [ "$(id -u)" -eq 0 ] && systemctl is-active --quiet "${SERVICE_NAME}" 2>/dev/null; then
+    STOPPED="yes"
+    systemctl stop "${SERVICE_NAME}" || return 1
+  fi
+  rm -rf .venv-before && if [ -e .venv ]; then mv .venv .venv-before; fi || return 1
+  if ! .uv/bin/uv venv --quiet --seed --managed-python --python "${PYTHON}" .venv; then
+    rm -rf .python/cpython-"${PYTHON}"-*  # uv does not repair a damaged one
+    return 1
+  fi
+}
+# The one from before is used when it is new enough. Otherwise this is the end.
+use_venv_from_before() {
+  echo "[XingYu] Python ${PYTHON} could not be installed. See the messages above." >&2
+  restore_venv
+  local now
+  now="$(venv_version)"
+  if [ -z "${now}" ] || [ "$(printf '%s\n' "${OLDEST}" "${now}" | sort -V | head -n 1)" != "${OLDEST}" ]; then
+    echo "[XingYu] Check the network, then run this again." >&2
+    exit 1
+  fi
+  echo "[XingYu] Python ${now} is used for now. The next time, it is tried again."
+}
+install_packages() { .venv/bin/python -m pip install --quiet --disable-pip-version-check -r requirements.txt; }
 
-echo "[voice-cpu] Installing the Python packages (CPU only, without PyTorch)..."
-.venv/bin/python -m pip install --quiet --upgrade pip
-.venv/bin/python -m pip install --quiet -r requirements.txt
+export UV_PYTHON_INSTALL_DIR="${PWD}/.python"
+STOPPED=""
+restore_venv  # the last time was interrupted
+if [ "$(venv_version)" != "${PYTHON}" ] && ! new_venv; then use_venv_from_before; fi
+echo "[XingYu] Installing the Python packages..."
+if ! install_packages; then
+  if ! unfinished; then exit 1; fi
+  use_venv_from_before
+  install_packages
+fi
+if [ "$(venv_version)" = "${PYTHON}" ]; then touch .venv/xingyu-ready; fi
+rm -rf .venv-before .uv || true
+# The end of these lines
 
 echo "[voice-cpu] Downloading the models and checking their SHA-256..."
 .venv/bin/python -m app.catalog install \

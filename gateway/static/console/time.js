@@ -11,10 +11,10 @@ export const clock = format({ hour: "2-digit", minute: "2-digit", hourCycle: "h2
 export const daysAgo = (ts) => Math.round((midnight(new Date()) - midnight(new Date(ts * 1000))) / 86400000);
 export const when = (ts) => { const n = daysAgo(ts); return n <= 0 ? clock(ts) : n === 1 ? L.yesterday : n < 7 ? weekday(ts) : date(ts); };
 export const whenExactly = (ts) => { const n = daysAgo(ts); return n > 0 && n < 7 ? `${when(ts)} ${clock(ts)}` : when(ts); };
-export const dayTitle = (ts) => { const n = daysAgo(ts); return n <= 0 ? L.today : n === 1 ? L.yesterday : `${date(ts)} ${weekday(ts)}`; };
+export const dayTitle = (ts) => { const n = daysAgo(ts); return n <= 0 ? L.today : n === 1 ? L.yesterday : L.dayTitle(date(ts), weekday(ts)); };
 
 // "12 minutes ago" stays true while the page is open: whatever shows it is drawn again every half minute
-const now = ref(Date.now());
+export const now = ref(Date.now());
 setInterval(() => { now.value = Date.now(); }, 30000);
 // The time zone of this browser, and what time it is now in any
 export const hereZone = Intl.DateTimeFormat().resolvedOptions().timeZone;

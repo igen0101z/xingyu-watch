@@ -3,6 +3,7 @@ replaced (C-61)."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import json
 import threading
@@ -83,8 +84,10 @@ class Service:
 class Talk:
     def __init__(self, service: Service, monkeypatch: pytest.MonkeyPatch) -> None:
         self.service, self.monkeypatch, self.speaking, self.deaf = service, monkeypatch, 0.0, False
+        self.asking: list[threading.Thread] = []
 
-    def start(self) -> TestClient:
+    @contextlib.contextmanager
+    def start(self) -> Iterator[TestClient]:
         app = create_app()
 
         async def speak(_text: str, **_kw: Any) -> bytes:
@@ -98,8 +101,12 @@ class Talk:
 
         self.monkeypatch.setattr(app.state.voice_service, "synthesize_sentence", speak)
         self.monkeypatch.setattr(app.state.voice_service, "transcribe", hear)
-        self.client = TestClient(app)
-        return self.client
+        with TestClient(app) as self.client:
+            try:
+                yield self.client
+            finally:
+                for asking in self.asking:  # or the client is taken down while its answer still arrives, and both wait for ever
+                    asking.join(10)
 
     def choose(self, provider: str = "openai_compat", **more: Any) -> None:
         self.client.post("/api/config", json={"memory_embedding_provider": "none", "memory_auto_extract": False, "context_summary_enabled": False})
@@ -116,7 +123,8 @@ class Talk:
     def ask(self, how: str, here: Line, text: str = "第一題") -> str:
         """Asks in one of the ways there are, and gives what stands in the conversation then."""
         if how == "http":
-            threading.Thread(target=lambda: self.client.post("/api/send-text", json={"text": text}), daemon=True).start()
+            self.asking.append(threading.Thread(target=lambda: self.client.post("/api/send-text", json={"text": text}), daemon=True))
+            self.asking[-1].start()
         elif how == "aloud":
             here.speak()
             return "說的話"
@@ -587,7 +595,7 @@ def gemini(monkeypatch: pytest.MonkeyPatch, says: Callable[[list[str]], tuple[st
 
     async def create(**sent: Any) -> Any:
         steps = sent["input"] if isinstance(sent["input"], list) else [{"content": [{"text": sent["input"]}]}]
-        asked.append(["".join(c.get("text") or "" for c in s.get("content") or [] if isinstance(c, dict)) for s in steps])
+        asked.append(["".join(c.get("text") or "" for c in s.get("content") or s.get("result") or [] if isinstance(c, dict)) for s in steps])
         text, ends = says(asked[-1])
         how, _, code = ends.partition(": ")
         error = {"code": code, "message": why}
@@ -845,12 +853,8 @@ AFTER_IT: dict[str, tuple[str, tuple[int, Any]]] = {
 def test_what_a_tool_found_is_not_the_fault_of_the_question(service: Service, monkeypatch: pytest.MonkeyPatch, name: str, how: str) -> None:
     """The service had taken the question. What was found is not sent again anyway."""
 
-    async def search(*_a: Any, **_kw: Any) -> tuple[str, str]:
-        return "新聞", "這一則不行"
-
-    for engine in ("openai_compat", "anthropic", "hybrid"):
-        monkeypatch.setattr(f"app.engines.{engine}_engine.execute_searxng_tool_call", search)
-    monkeypatch.setattr("app.engines.omlx_engine.searxng_search", lambda *_a, **_kw: asyncio.sleep(0, {"ok": True, "count": 1, "formatted": "這一則不行"}))
+    found = {"ok": True, "count": 1, "results": [{"title": "這一則不行"}], "formatted": "這一則不行"}
+    monkeypatch.setattr("app.web_search.WebSearch.search", lambda *_a, **_kw: asyncio.sleep(0, found))
     used: list[dict[str, Any]] = []
     monkeypatch.setattr("app.usage_billing.BillingBalanceService.record_usage", lambda _s, _id, **kw: used.append(kw) or {})
     talk = Talk(service, monkeypatch)

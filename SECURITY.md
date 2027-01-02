@@ -34,4 +34,4 @@ XingYu is maintained by one person. Only the latest version receives fixes, and 
 - 要從外面連線時，請使用 HTTPS 的反向代理或 VPN，不要直接把埠號開放到網際網路。
 - 在區域網路內用 `http://`、`ws://` 連線時**沒有加密**，同一個網路的人可能看得到對話和存取金鑰。
 - `gateway/data/` 和 `.env`（Docker 在根目錄，其他方式在 `gateway/`）裡有對話紀錄、記憶和各家服務的 API Key，**沒有加密**。備份和分享時請留意。
-- 本機的 MCP 伺服器（`stdio`）會在主機上執行指令，預設不能從網頁新增或修改。
+- 本機的 MCP 伺服器（`stdio`）會在主機上執行指令，預設無法從網頁新增或修改。

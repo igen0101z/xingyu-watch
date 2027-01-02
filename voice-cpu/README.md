@@ -5,7 +5,7 @@
 Speech for hosts with **no Mac and no graphics card**, running entirely on the CPU: Kokoro ONNX for synthesis and SenseVoice ONNX for recognition. It is separate from `gateway/`, and no models are downloaded unless you enable it.
 
 - It has an OpenAI-compatible API (`/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/models`) and a list of voices (`/v1/voices`).
-- It uses the **fp16** Kokoro models by default. They are half the size of the full ones, and on a CPU they were as fast and sounded as good in our tests. To use the full models, pass `--variant fp32` (`-Variant fp32` on Windows) or set `VOICE_CPU_KOKORO_VARIANT=fp32`.
+- It uses the **fp16** Kokoro models by default. They are half the size of the full ones, and on a CPU they were as fast and sounded as good in our tests. On ARM (Linux and Docker) the full ones (fp32) are the default, because many sentences have no sound with fp16 there. To use the full models elsewhere, pass `--variant fp32` (`-Variant fp32` on Windows) or set `VOICE_CPU_KOKORO_VARIANT=fp32`.
 - You can install only Chinese, only Japanese, or leave out recognition. Components you do not choose are not downloaded.
 
 ---
@@ -22,7 +22,7 @@ No models are stored in this repo. They are downloaded from their official relea
 
 The pronunciation of English words comes from eSpeak NG and phonemizer (**GPL-3.0**). They are downloaded from PyPI with the other Python packages and are not part of this repo. There are no restrictions on using them yourself, but if you distribute an image with them installed, you must comply with GPL-3.0.
 
-All three components (fp16) are about **572 MB** in total. The Python packages are about 160 MB more to download and take up 600 to 660 MB once installed.
+All three components (fp16) are about **572 MB** in total, or 896 MB on ARM (fp32). The Python packages are about 160 MB more to download and take up 600 to 660 MB once installed.
 
 ---
 
@@ -67,7 +67,7 @@ cd voice-cpu
 ./uninstall.sh
 ```
 
-The speech packages only support Python 3.10 to 3.12. If your system has another version, such as 3.13 on Debian 13, the installer downloads a Python of its own into this folder.
+The speech packages support Python up to 3.12, so the installer downloads Python 3.12 into this folder. The one of the system stays as it is.
 The settings are in `voice-cpu/.env`, and installing again keeps the precision, address, port and the folder of the models. After changing them, run `systemctl restart watchbot-voice-cpu`, or restart the service yourself if you started it by hand.
 
 ### Option 3: Docker Compose (in the root of the repo)

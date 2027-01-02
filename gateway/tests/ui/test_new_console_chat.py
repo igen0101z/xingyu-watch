@@ -715,6 +715,13 @@ def test_what_is_typed_right_after_choosing_a_character_is_for_her(server, ai, o
             gateway.on_message(lambda m: answers.append(lambda: ws.send(m)) if isinstance(m, str) and '"profile_changed"' in m else ws.send(m))
         page.route_web_socket(re.compile("/ws/monitor"), line)
 
+    def let_it_through() -> None:
+        for _ in range(100):  # on a busy computer it has not come yet
+            if answers:
+                break
+            page.wait_for_timeout(50)
+        answers.pop()()
+
     server.api("/api/profiles/gemini", {"model_profile_id": server.api("/api/profiles")["profiles"][0]["model_profile_id"]})
     page = open_page(server, "chat", first=slowly)
     field, name = page.get_by_role("textbox", name="輸入訊息"), page.locator("main h2")
@@ -726,7 +733,7 @@ def test_what_is_typed_right_after_choosing_a_character_is_for_her(server, ai, o
     keyboard = page.context.new_cdp_session(page)
     keyboard.send("Input.imeSetComposition", {"text": "ㄋㄧˇ", "selectionStart": 3, "selectionEnd": 3})
     expect(name).to_have_text("千問")
-    answers.pop()()
+    let_it_through()
     expect(name).to_have_text("哈基米")
     keyboard.send("Input.insertText", {"text": "你"})
     expect(field).to_have_value("早安你")
@@ -735,8 +742,7 @@ def test_what_is_typed_right_after_choosing_a_character_is_for_her(server, ai, o
     answered(page)
     assert [m["text"] for m in server.api("/api/history?profile_id=gemini")["messages"]] == ["早安你", ai.answer]
     server.api("/api/profiles/qianwen/activate", {})  # from now on it is changed elsewhere
-    page.wait_for_timeout(300)
-    answers.pop()()
+    let_it_through()
     expect(field).to_have_value("只給千問")
     page.locator(".pick", has_text="哈基米").click()
     expect(field).to_have_value("")

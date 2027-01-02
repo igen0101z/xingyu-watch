@@ -239,13 +239,23 @@ class _KokoroHolder:
     def is_loaded(self) -> bool:
         return self._kokoro is not None
 
+    def _no_sound(self) -> str:
+        name = self.paths["model"].name
+        return f"{name} gave no sound" + (". Try the full model: VOICE_CPU_KOKORO_VARIANT=fp32" if ".fp16." in name else "")
+
     def synthesize(self, text: str, voice: str, speed: float) -> tuple[Any, int]:
         with self._lock:
             self._ensure_loaded()
             spoken = self._kokoro.tokenizer.known(self._to_phonemes(text))
             if not any(c.isalpha() for c in spoken):
                 raise ValueError("這段文字沒有可以唸的內容")
-            return self._kokoro.create(spoken, voice=voice, speed=speed, is_phonemes=True)
+            try:
+                samples, rate = self._kokoro.create(spoken, voice=voice, speed=speed, is_phonemes=True)
+            except ValueError as exc:  # not because of the text, which is checked by now: it cannot cut a sound that is no number
+                raise RuntimeError(self._no_sound()) from exc
+            if not len(samples):
+                raise RuntimeError(self._no_sound())
+            return samples, rate
 
 
 NOBODY_SPOKE = "그"  # what SenseVoice hears in a quiet room, in noise and in a knock on the table: this one Korean syllable (C-68)

@@ -1,5 +1,5 @@
 // 語音設定 (C-13 stage 3 + C-11 items 4 & 5 + E-9 backup voice).
-import { computed, onMounted, reactive, ref, watch } from "../../vendor/vue.js";
+import { computed, reactive, ref, watch } from "../../vendor/vue.js";
 import { api, attempt, toast } from "../api.js";
 import { Switch } from "../components/Switch.js";
 import { VoiceServiceForm } from "../components/VoiceServiceForm.js";
@@ -24,20 +24,12 @@ export const VoiceSettings = {
   components: { SwitchButton: Switch, VoiceServiceForm },
   setup() {
     const cfg = computed(() => store.config || {});
-    const providers = ref([]);
     const openPrimaryCpu = ref(0), prefillPrimary = ref(null), prefillBackup = ref(null);
     const customOpen = ref(false);
     const slideVals = reactive({});
 
     let saving = Promise.resolve();
     const saveNow = (patch) => { saving = saving.then(() => attempt(async () => { store.config = await api("/api/config", patch); toast(W.saved); })); };
-
-    onMounted(async () => {
-      try {
-        const res = await api("/api/voice-providers");
-        if (Array.isArray(res.providers)) providers.value = res.providers;
-      } catch (_) { /* keep empty fallback */ }
-    });
 
     const isUnconfigured = computed(() => cfg.value.shared_voice_provider === "none" || cfg.value.voice_service_configured === false);
     const voiceStatus = computed(() => store.voice || {});
@@ -92,7 +84,7 @@ export const VoiceSettings = {
     ));
 
     return {
-      L, W, SLIDERS, STATE_CLASS, cfg, providers, openPrimaryCpu, prefillPrimary, prefillBackup,
+      L, W, SLIDERS, STATE_CLASS, store, cfg, openPrimaryCpu, prefillPrimary, prefillBackup,
       isUnconfigured, stateOf, startWith, applyCpu, saveNow, activePreset, pickPreset, slideVals, valOf, saveSlider, fmtVal, summary,
     };
   },
@@ -119,8 +111,8 @@ export const VoiceSettings = {
             <p class="sub">{{ W.setupWhy }}</p>
           </section>
 
-          <voice-service-form mode="primary" :providers="providers" :open-cpu-nonce="openPrimaryCpu" :prefill="prefillPrimary" @apply-cpu="applyCpu" />
-          <voice-service-form mode="backup" :providers="providers" :prefill="prefillBackup" @apply-cpu="applyCpu" />
+          <voice-service-form mode="primary" :providers="store.voiceProviders" :open-cpu-nonce="openPrimaryCpu" :prefill="prefillPrimary" @apply-cpu="applyCpu" />
+          <voice-service-form mode="backup" :providers="store.voiceProviders" :prefill="prefillBackup" @apply-cpu="applyCpu" />
         </div>
 
         <div>

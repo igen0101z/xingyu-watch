@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import mimetypes
 import sys
+import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -390,10 +391,20 @@ def test_a_second_tap_is_not_for_what_has_moved_there(visit, question: int, answ
     page.wait_for_timeout(150)
     box = page.locator(".questions button").nth(question).bounding_box()
     at = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
-    page.touchscreen.tap(*at)
-    page.wait_for_timeout(250)
-    assert page.evaluate("(at) => !document.elementFromPoint(...at).closest('.questions')", at)
-    page.touchscreen.tap(*at)
+    finger, first = page.context.new_cdp_session(page), time.time()
+
+    def tap(when: float) -> None:
+        """What counts is when the finger was there, however long the computer takes to tell the page."""
+        for kind, points in (("touchStart", [{"x": at[0], "y": at[1]}]), ("touchEnd", [])):
+            finger.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points, "timestamp": when})
+
+    tap(first)
+    page.wait_for_function("""(at) => {
+        const before = window.scrolled;
+        window.scrolled = scrollY;
+        return before === scrollY && document.elementFromPoint(...at).closest(".mic, .faces button");
+    }""", arg=at)
+    tap(first + 0.3)
     expect(says(page)).to_have_text(answer)
     assert chosen(page) == "千問"
     page.touchscreen.tap(*at)  # by now it is for what is there, and both of them end the question

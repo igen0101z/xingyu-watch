@@ -3,14 +3,14 @@ set -eu
 
 MODELS_DIR="${VOICE_CPU_MODELS_DIR:-/app/models}"
 COMPONENTS="${VOICE_CPU_COMPONENTS:-}"
-VARIANT="${VOICE_CPU_KOKORO_VARIANT:-fp16}"
+VARIANT="${VOICE_CPU_KOKORO_VARIANT:-}"  # empty: what is usual for this processor
 AUTO_INSTALL="${VOICE_CPU_AUTO_INSTALL:-1}"
 
 if [ "${AUTO_INSTALL}" = "1" ] && [ -n "${COMPONENTS}" ]; then
   python -m app.catalog install \
     --models-dir "${MODELS_DIR}" \
     --components "${COMPONENTS}" \
-    --variant "${VARIANT}" \
+    ${VARIANT:+--variant "${VARIANT}"} \
     --yes
 fi
 

@@ -40,8 +40,8 @@ export const HomePage = {
         <div class="grow"><h2>{{ now.card.title }}</h2><p>{{ now.card.text }}</p></div>
         <div class="acts">
           <button v-if="now.card.without" type="button" class="btn" @click="goWithout(now.card.without)">{{ W.without[now.card.without] }}</button>
-          <button v-if="now.card.again" type="button" class="btn" :disabled="found.busy" @click="look">{{ found.busy ? W.asking : W.again }}</button>
-          <a class="btn fill" :href="now.card.to">{{ now.card.go }}</a>
+          <button v-if="now.card.again" type="button" class="btn" :disabled="found.busy" @click="look(true)">{{ found.busy ? W.asking : W.again }}</button>
+          <a v-if="now.card.to" class="btn fill" :href="now.card.to">{{ now.card.go }}</a>
         </div>
       </section>
       <a v-if="now.canTalk" href="#chat" :class="['btn', now.card ? 'soft' : 'fill', 'on-phone']">{{ W.go }}</a>

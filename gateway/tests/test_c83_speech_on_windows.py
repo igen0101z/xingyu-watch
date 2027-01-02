@@ -109,11 +109,14 @@ def test_removing_asks_first_and_never_touches_other_files(copy: Path) -> None:
     voice = copy / "voice-cpu"
     (voice / ".env").write_text("VOICE_CPU_PORT=1\n")
     (voice / "mine.txt").write_text("mine")
+    for name in (".venv-before", ".python"):  # as after an update that was interrupted
+        (voice / name / "lib").mkdir(parents=True)
     assert "Canceled. Nothing was removed." in powershell(voice / "uninstall.ps1", input="\n").stdout
     assert (voice / ".env").exists()
     ran = powershell(voice / "uninstall.ps1", "-Yes")
     assert ran.returncode == 0 and "Removed." in ran.stdout, ran.stdout + ran.stderr
     assert not (voice / ".env").exists() and (voice / "mine.txt").exists() and (voice / "app").exists()
+    assert not (voice / ".venv-before").exists() and not (voice / ".python").exists()
 
 
 @POWERSHELL
@@ -155,6 +158,6 @@ Install-CppRuntime""", encoding="utf-8-sig")
 def test_what_starts_the_service_and_what_installs_it_agree() -> None:
     """`run.ps1` starts it once `.env` is there, so the installer must write that last."""
     install, run = (REPO / "voice-cpu/install.ps1").read_text(encoding="utf-8"), (REPO / "gateway/run.ps1").read_text(encoding="utf-8-sig")
-    assert install.index("Install-CppRuntime") < install.index("pip install") < install.index("import onnxruntime") < install.index("app.catalog install") < install.index("WriteAllLines(")
+    assert install.index("Install-CppRuntime") < install.index("Update-Venv ") < install.index("import onnxruntime") < install.index("app.catalog install") < install.index("WriteAllLines(")
     assert '(Test-Path -LiteralPath $VoiceEnv)' in run
     assert run.index("$Voice = Start-Process") < run.index("app.main:app --host 0.0.0.0") < run.index("Stop-Process -Id $Voice.Id")

@@ -4,6 +4,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+from .catalog import VALID_KOKORO_VARIANTS, usual_variant
+
 SERVICE_ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -26,7 +28,7 @@ class VoiceCpuSettings:
     port: int = 18766
     models_dir: Path = SERVICE_ROOT / "models"
     cpu_threads: int = 4
-    kokoro_variant: str = "fp16"  # "fp16" (default, ~164 MB/lang) or "fp32" (~326 MB/lang)
+    kokoro_variant: str = "fp16"  # "fp16" (~164 MB/lang) or "fp32" (~326 MB/lang)
     default_voice_zh: str = "zf_001"
     default_voice_ja: str = "jf_alpha"
     default_voice_en: str = "af_heart"
@@ -36,9 +38,9 @@ class VoiceCpuSettings:
     def from_env(cls) -> VoiceCpuSettings:
         raw_models = (os.environ.get("VOICE_CPU_MODELS_DIR") or "").strip()
         models_dir = Path(raw_models).expanduser().resolve() if raw_models else (SERVICE_ROOT / "models")
-        variant = (os.environ.get("VOICE_CPU_KOKORO_VARIANT") or "fp16").strip().lower()
-        if variant not in ("fp16", "fp32"):
-            variant = "fp16"
+        variant = (os.environ.get("VOICE_CPU_KOKORO_VARIANT") or "").strip().lower()
+        if variant not in VALID_KOKORO_VARIANTS:
+            variant = usual_variant()
         default_threads = min(4, max(1, os.cpu_count() or 2))
         return cls(
             host=(os.environ.get("VOICE_CPU_HOST") or "127.0.0.1").strip() or "127.0.0.1",

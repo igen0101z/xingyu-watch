@@ -17,6 +17,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from . import WATCH_APP
 from . import config as _config_mod
 from .lang import tr
 from .storage import (
@@ -27,6 +28,7 @@ from .storage import (
     read_patiently,
     sanitize_error_message,
 )
+from .updates import older
 
 logger = logging.getLogger("watchbot.watches")
 
@@ -82,6 +84,7 @@ class PairedWatch:
             "name": self.name,
             "model": self.model,
             "app_version": self.app_version,
+            "app_is_old": older(self.app_version, WATCH_APP),
             "paired_at": self.paired_at,
             "last_seen_at": self.last_seen_at,
             "paired": bool(self.token_hash),

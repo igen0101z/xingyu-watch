@@ -85,6 +85,8 @@ EXPECTED_ROUTES: list[tuple[str, str, tuple[str, ...]]] = [
     ("HTTP", "/api/test-omlx", ("POST",)),
     ("HTTP", "/api/test-gemini", ("POST",)),
     ("HTTP", "/api/test-searxng", ("POST",)),
+    ("HTTP", "/api/test-search", ("POST",)),
+    ("HTTP", "/api/find-searxng", ("POST",)),
     ("HTTP", "/api/pet", ("POST",)),
     ("HTTP", "/api/send-text", ("POST",)),
     ("HTTP", "/api/mcp/servers", ("GET",)),
@@ -568,7 +570,7 @@ def test_e14_baseline_ws_text_voice_interrupt_shake_pet_switch_sequences(monkeyp
 
                 # 3) Interrupt mid-turn
                 turn_mode["slow"] = True
-                time.sleep(0.05)  # until the last answer was heard, or this question would end it (C-76)
+                time.sleep(0.3)  # until the last answer has come to its end and was heard, or this question would end it (C-76)
                 watch_ws.send_json({"type": "text", "text": "慢慢講"})
                 w_think = _recv_until(watch_ws, lambda e: e.get("type") == "status" and e.get("state") == "thinking")
                 assert [_event_sig(e) for e in w_think] == ["status:thinking"]
@@ -648,6 +650,7 @@ def test_e14_baseline_ws_text_voice_interrupt_shake_pet_switch_sequences(monkeyp
                 assert len(client.get("/api/history?profile_id=e14_a").json()["messages"]) == hist_before_ephemeral
 
                 # 6) Switch profile (`set_profile`)
+                time.sleep(0.3)  # until that has come to its end and was heard, or it would be stopped first (C-89)
                 watch_ws.send_json({"type": "set_profile", "profile_id": "e14_b"})
                 w_sw = _recv_until(watch_ws, lambda e: e.get("type") == "status" and e.get("state") == "idle")
                 assert [_event_sig(e) for e in w_sw] == [

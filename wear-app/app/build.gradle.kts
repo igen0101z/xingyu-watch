@@ -34,8 +34,8 @@ android {
         applicationId = "com.watchbot.wear"
         minSdk = 30
         targetSdk = 36
-        versionCode = 6 // one more with every release: a watch does not install a lower one over a higher one
-        versionName = "0.9.1" // the same as __version__ in gateway/app/__init__.py
+        versionCode = 7 // one more with every release: a watch does not install a lower one over a higher one
+        versionName = "0.9.2" // the same as __version__ in gateway/app/__init__.py. When the app was changed: also WATCH_APP there
 
         buildConfigField("boolean", "ALLOW_INTENT_OVERRIDES", allowIntentOverrides.toString())
         // Empty by default (C-17): fresh watches go through 6-digit pairing instead of a hardcoded LAN IP

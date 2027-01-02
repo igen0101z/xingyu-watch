@@ -211,7 +211,7 @@ def test_words_of_the_watch_are_not_in_its_code() -> None:
     assert found == []
 
 
-SCRIPTS = ("docker-compose.yml", "*.bat", "gateway/run.ps1", "gateway/Dockerfile", "gateway/deploy/*", "scripts/*.ps1", "scripts/*.sh", "scripts/muse-pair-*",
+SCRIPTS = ("docker-compose.yml", "searxng/*", "*.bat", "gateway/run.ps1", "gateway/Dockerfile", "gateway/deploy/*", "scripts/*.ps1", "scripts/*.sh", "scripts/muse-pair-*",
            "voice-cpu/*.sh", "voice-cpu/*.ps1", "voice-cpu/Dockerfile", "voice-cpu/README.md")
 
 

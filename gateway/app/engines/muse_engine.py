@@ -230,12 +230,12 @@ class MuseBridgeEngine(VoiceEngine):
                 return
             if ttft_sec is None:
                 ttft_sec = time.perf_counter() - t_start
+            streamed_parts.append(delta)
             if speech.translated:
                 pairs = bilingual_chunker.feed(delta)
                 if pairs:
                     await _enqueue_bilingual_pairs(pairs)
                 return
-            streamed_parts.append(delta)
             await callbacks.on_subtitle(_shown(delta), not first_subtitle, False)
             first_subtitle = False
             if emitted_emotion is None:
@@ -246,6 +246,19 @@ class MuseBridgeEngine(VoiceEngine):
             for sent in chunker.feed(delta):
                 await _enqueue_sentence(sent, lang_override=sentence_lang)
 
+        def _used(text: str) -> dict[str, Any]:
+            return {
+                "model_profile_id": mp.id,
+                "provider": "muse_bridge",
+                "model": self._muse.status_dict().get("muse_name") or "Meta Muse",
+                "input_tokens": estimate_tokens_for_text(user_text),
+                "output_tokens": estimate_tokens_for_text(text),
+                "search_calls": 0,
+                "cost_usd": 0.0,
+                "estimated": True,
+            }
+
+        counted = False
         try:
             await callbacks.on_status("thinking")
             final_raw = await self._muse.stream_chat_turn(
@@ -293,18 +306,8 @@ class MuseBridgeEngine(VoiceEngine):
             if full_text and callbacks.on_answer is not None:  # before it is sent: a page that does not read holds that up
                 await callbacks.on_answer(full_text, final_emotion)
             if callbacks.on_usage is not None and mp is not None:
-                await callbacks.on_usage(
-                    {
-                        "model_profile_id": mp.id,
-                        "provider": "muse_bridge",
-                        "model": self._muse.status_dict().get("muse_name") or "Meta Muse",
-                        "input_tokens": estimate_tokens_for_text(user_text),
-                        "output_tokens": estimate_tokens_for_text(full_text),
-                        "search_calls": 0,
-                        "cost_usd": 0.0,
-                        "estimated": True,
-                    }
-                )
+                counted = True
+                await callbacks.on_usage(_used(full_text))
             await callbacks.on_emotion(final_emotion)
             await callbacks.on_subtitle(watch_final, False, True)
 
@@ -338,6 +341,8 @@ class MuseBridgeEngine(VoiceEngine):
             return full_text, final_emotion
         except asyncio.CancelledError:
             worker_task.cancel()
+            if streamed_parts and not counted and callbacks.on_usage is not None and mp is not None:  # not waited for, as in `ReplyPipeline`
+                asyncio.create_task(callbacks.on_usage(_used("".join(streamed_parts))))
             raise
         except Exception:
             await sentence_queue.put(None)

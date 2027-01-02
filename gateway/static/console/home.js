@@ -1,23 +1,27 @@
 // Can she be talked to? What the Gateway found out when it was asked, and how the home page puts it: three stars, one
 // sentence, and at most one thing to do next. The page always looks the same; only this changes.
 import { reactive } from "../vendor/vue.js";
-import { api, attempt } from "./api.js";
+import { api, attempt, toast } from "./api.js";
 import { L } from "./lang/index.js";
 import { noModelOf } from "./services.js";
 import { active, hasOwnVoice, modelById, store, voiceServiceOf } from "./store.js";
 
 const W = L.home;
 
-export const found = reactive({ of: "", model: null, voice: null, busy: false });
+export const found = reactive({ of: "", model: null, voice: null, busy: false, failed: "", why: "" }); // failed: what could not be asked about
 // What the answer is about. Once something of it was changed, the answer from before says nothing any more.
 const about = () => JSON.stringify([store.activeId, modelById(active.value?.model_profile_id), Object.entries(store.config).filter(([k]) => /^(shared_voice|backup_voice|omlx)_/.test(k))]);
-let asked = 0;
-export async function look() {
+let asked = 0, wanted = false; // wanted: somebody pressed the button, and waits for the answer
+export async function look(pressed = false) {
   const mine = ++asked, what = about();
+  wanted ||= pressed;
   found.busy = true;
-  let d = null;
-  try { d = await api("/api/ready"); } catch (_) { /* a lost connection is said at the top of the page */ }
+  let d = null, why = "";
+  try { d = await api("/api/ready"); } catch (err) { why = err.message; }
   if (mine !== asked) return;
+  if (why && wanted && found.of === about()) toast(L.failed(why), true); // the older answer stays, and does not say it
+  wanted = false;
+  Object.assign(found, { failed: why && what, why });
   if (d) { Object.assign(found, { of: d.profile_id === store.activeId ? what : "", model: d.model, voice: d.voice }); store.firstTime = d.first_time; }
   found.busy = false;
 }
@@ -26,7 +30,7 @@ export const goWithout = (what) => attempt(() => api("/api/config", { [`home_wit
 // state: done, bad (set up, but away), warn (something else stands in), todo, off (not wanted), wait (not known yet)
 function modelStar(m) {
   const star = { id: "model", name: W.stars.model, who: m?.name || "", to: m ? `#settings/model/${encodeURIComponent(m.id)}` : "#settings/model" };
-  if (found.of !== about() || !found.model) return { ...star, state: "wait", text: W.wait };
+  if (found.of !== about() || !found.model) return { ...star, state: "wait", text: found.failed === about() ? W.unchecked : W.wait };
   const { state, error } = found.model;
   if (state === "ok") return { ...star, state: "done", text: W.reachable };
   if (state === "unset") return { ...star, state: "todo", text: W.unset, error };
@@ -34,7 +38,7 @@ function modelStar(m) {
 }
 function voiceStar(m, model) {
   const star = { id: "voice", name: W.stars.voice, who: store.voiceProviders.find((p) => p.id === voiceServiceOf(m))?.label || "", to: hasOwnVoice(m) ? model.to : "#settings/voice" };
-  if (model.state === "wait" || !found.voice) return { ...star, state: "wait", text: W.wait };
+  if (model.state === "wait" || !found.voice) return { ...star, state: "wait", text: model.text };
   if (found.voice.state === "live") return { ...star, who: W.live, state: model.state, text: model.text, to: model.to }; // the model speaks itself
   // somebody may have needed it in vain since the page was opened
   const now = ["offline", "backup"].find((s) => [found.voice.state, store.voice.asr, store.voice.tts].includes(s)) || found.voice.state;
@@ -60,6 +64,7 @@ export function tell() {
   const next = (star, words) => { star.now = true; return { title: words.title, text: words.text, to: star.to, go: words.go, without: star.id === "model" ? "" : star.id }; };
 
   if (!profile) return { ...say(store.firstTime ? S.first : S.nobody), first: true, canTalk: false };
+  if (model.state === "wait" && found.failed === about()) return say(S.unchecked, { title: W.cards.unchecked, text: sentence(found.why), again: true });
   if (model.state === "wait") return say(S.wait);
   if (model.state === "todo" && store.firstTime && noModelOf(m, store.config)) return say(S.welcome, next(model, W.cards.first));
   if (model.state === "todo") return say(S.modelUnset(profile.name), away(model, W.cards.modelUnset));

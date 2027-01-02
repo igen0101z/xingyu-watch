@@ -45,16 +45,13 @@ export const ModelsPart = {
       return { ...out, voice_pipeline: x.voice_pipeline || "shared_omlx" };
     };
     const { form, dirty, changes, discard, drop } = useDraft(() => key(m.value?.id || ""), saved, FIELDS);
-    const searx = useDraft(() => "searxng", () => ({ url: store.config.searxng_base_url || "" }), ["url"]);
 
     const service = computed(() => form.service), stored = computed(() => serviceOf(m.value)), moving = computed(() => service.value !== stored.value);
     const has = computed(() => ({
-      ...(moving.value ? fieldsOf(service.value) : { ...fieldsOf(service.value, LOCAL.includes(service.value) || !!m.value.is_local_endpoint), search: m.value.supports_native_search ? ["off", "native", "searxng"] : ["off", "searxng"] }),
+      ...fieldsOf(service.value, LOCAL.includes(service.value) || (!moving.value && !!m.value.is_local_endpoint)),
       key: takesKey(service.value, form.llm_base_url),
     }));
     watch(() => [m.value?.id, has.value.key], ([id, on], [before]) => { if (id === before && !on) drop(["llm_api_key"]); }); // what is not on the page is not sent
-    const showsSearx = computed(() => !has.value.muse && (moving.value ? form.search : m.value.resolved_search_mode) === "searxng");
-    const unsaved = computed(() => dirty.value || (showsSearx.value && searx.dirty.value));
     function chooseService(event) {
       const id = event.target.value;
       drop(MOVE);
@@ -94,11 +91,6 @@ export const ModelsPart = {
       const everyones = field === "llm_api_key" && ((id === "gemini" && has.value.gemini) || searches);
       if (await ask({ title: W.clearTitle(W.keys[field]), text: everyones ? W.clearTextGemini : W.clearText, yes: L.word.clear })) save({ [field]: "" }, id, [field]);
     }
-    async function saveSearx() {
-      if (!searx.dirty.value) return true;
-      const sent = searx.changes();
-      return !!(await attempt(async () => { store.config = await api("/api/config", { searxng_base_url: sent.url.trim() }); settled("searxng", sent); toast(W.saved); return true; }));
-    }
 
     const numbers = computed(() => (has.value.muse ? ["muse_max_spoken_sentences"] : ["llm_max_tokens", "llm_context_turns", ...(has.value.temperature ? ["llm_temperature"] : [])])); // the ones on the page
     function patchOf(typed) {
@@ -127,7 +119,7 @@ export const ModelsPart = {
     const saving = ref(false);
     async function saveAll() {
       look();
-      const { id } = m.value, typed = changes(), patch = patchOf(typed), withSearx = showsSearx.value; // all of it now: another model may be opened before the answers are here
+      const { id } = m.value, typed = changes(), patch = patchOf(typed); // all of it now: another model may be opened before the answers are here
       if ("name" in typed && !typed.name.trim()) { toast(W.nameEmpty, true); return false; }
       if (numbers.value.some((f) => typed[f] === "")) { toast(W.numberEmpty, true); return false; }
       const ownKeyAfter = !has.value.muse && has.value.key && (
@@ -138,19 +130,17 @@ export const ModelsPart = {
       if (Object.entries(homesOf(form)).some(([f, home]) => String(form[f] ?? "").trim() && !home)) { toast(V.needUrl, true); return false; }
       if ("voice_pipeline" in typed && !(await voiceChangeIsFine(typed.voice_pipeline, id))) return false;
       saving.value = true;
-      let ok = !withSearx || (await saveSearx());
-      if (ok && Object.keys(patch).length) ok = await save(patch, id);
+      const ok = !Object.keys(patch).length || (await save(patch, id));
       if (ok) settled(key(id), typed);
       saving.value = false;
       return ok;
     }
-    const discardAll = () => { discard(); if (showsSearx.value) searx.discard(); };
 
     const testing = ref(false), result = ref(null);
     watch(() => m.value?.id, () => { result.value = null; });
     async function test() { // the Gateway tests what is stored
       const { id } = m.value;
-      if (unsaved.value && !(await saveAll())) return;
+      if (dirty.value && !(await saveAll())) return;
       testing.value = true;
       result.value = null;
       let found;
@@ -191,7 +181,7 @@ export const ModelsPart = {
     }
     const groups = [[W.local, LOCAL], [W.cloud, CLOUD]];
     return {
-      L, W, m, form, searx: searx.form, unsaved, service, moving, has, chooseService, keyGone, keySays, save, pick, drop, clearKey, saveSearx, saveAll, discardAll, saving,
+      L, W, m, form, dirty, service, moving, has, chooseService, keyGone, keySays, save, pick, drop, clearKey, saveAll, discard, saving,
       unset, testing, result, test, usersOf, rows, hintPlace, removeWhy, picking, openPick, adding, created, copyId, remove, groups, hasDraft, key, look,
     };
   },
@@ -224,7 +214,7 @@ export const ModelsPart = {
                 <p v-else-if="has.local && hintPlace(service, form.llm_base_url)" class="sub">{{ W.lan(service, hintPlace(service, form.llm_base_url)) }}</p>
                 <p v-else-if="service === 'zhipu'" class="sub">{{ W.zhipu }}</p>
               </section>
-              <model-answer v-if="!has.muse" :model="m" :form="form" :has="has" :service="service" :moving="moving" :searx="searx" :save-searx="saveSearx" :save="save" :pick="pick" />
+              <model-answer v-if="!has.muse" :model="m" :form="form" :has="has" :service="service" :moving="moving" :save="save" :pick="pick" />
             </div>
             <div>
               <model-money :model="m" :form="form" :has="has" :save="save" :clear-key="clearKey" />
@@ -239,10 +229,10 @@ export const ModelsPart = {
               </section>
             </div>
           </div>
-          <save-bar :dirty="unsaved" :busy="saving" @save="saveAll" @discard="discardAll" />
+          <save-bar :dirty="dirty" :busy="saving" @save="saveAll" @discard="discard" />
         </div>
       </main>
       <model-pick v-if="picking" :endpoint="'/api/model-profiles/' + encodeURIComponent(m.id) + '/models'" :request="picking" :current="form.llm_model" @pick="(id) => { form.llm_model = id; picking = null; }" @close="picking = null" />
-      <model-new v-if="adding" @created="created" @close="adding = false" />
+      <model-new v-if="adding" ref="add" @created="created" @close="adding = false" />
     </section>`,
 };

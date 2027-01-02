@@ -1,3 +1,4 @@
+import { L } from "./lang/index.js";
 import { store } from "./store.js";
 
 // The services a model can run on: how the Gateway knows each one, where it is, and which settings it has. Their names are in the language file.
@@ -86,6 +87,25 @@ export const startOf = (id) => ({ llm_provider: SERVICES[id].provider || "openai
 export const takesKey = (id, url) => fieldsOf(id).key && (id !== "omlx" || !!String(url || "").trim());
 
 export const searchesItself = (id) => ["gemini", "anthropic", "deepseek", "xai"].includes(id);
+export const savedSearch = () => ({ service: store.config.search_service_now || "none", key: "", url: store.config.searxng_base_url || "" }); // the Gateway never shows a key
+// The search service for all models, and what it still lacks. `form` is what its page shows at the moment.
+export function searchService({ service, key, url } = savedSearch()) {
+  const lacks = { tavily: !key.trim() && !store.config.tavily_api_key_set, searxng: !url.trim() }[service];
+  return { id: service, lacks: lacks ? L.settings.searchPage.lacks[service] : "" };
+}
+// The ways a model can search, and the one that counts. The stored "searxng" means the service that was chosen, whichever that is (C-40).
+// Gemini Live can only search with Google: whatever is stored, as long as it is not off, means that.
+export function searchOf(x) {
+  const A = L.models.answer, S = L.settings.searchPage, service = searchService(), live = x.llm_provider === "gemini" && x.voice_pipeline === "gemini_live";
+  const names = {
+    off: A.modes.off,
+    ...(x.supports_native_search && { native: A.native[serviceOf(x)] || A.modes.native }),
+    ...(service.id !== "none" && !live && { searxng: S.services[service.id][0] }),
+  };
+  const now = x.resolved_search_mode in names ? x.resolved_search_mode : live ? "native" : "off";
+  const also = now === "native" && serviceOf(x) === "deepseek" && service.id !== "none" && !service.lacks; // its own search does not go together with tools
+  return { names, now, live, unset: service.id === "none", lacks: now === "searxng" ? service.lacks : "", also: also ? S.withTools(S.services[service.id][0]) : "" };
+}
 export function fieldsOf(id, local = LOCAL.includes(id)) {
   const muse = id === "muse_bridge", claude = id === "anthropic", gemini = id === "gemini";
   return {
@@ -93,7 +113,6 @@ export function fieldsOf(id, local = LOCAL.includes(id)) {
     xai: id === "xai",
     url: !gemini && !muse,
     key: !muse,
-    search: searchesItself(id) ? ["off", "native", "searxng"] : ["off", "searxng"],
     think: local || claude || id === "deepseek" || id === "zhipu",
     temperature: !gemini && !muse,
   };

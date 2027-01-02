@@ -38,11 +38,9 @@ from ..profiles import (
     split_system_prompt_for_caching,
 )
 from ..storage import key_in_use
-from ..usage_billing import estimate_messages_tokens, estimate_tokens_for_text
+from ..usage_billing import AnswerUsage, estimate_messages_tokens, estimate_tokens_for_text
 from ..web_search import (
-    ANTHROPIC_SEARXNG_TOOL,
-    execute_searxng_tool_call,
-    normalize_searxng_url,
+    WebSearch,
     parse_web_search_args,
 )
 from .base import (
@@ -384,10 +382,10 @@ class AnthropicEngine(VoiceEngine):
 
         speech = speech_of(prof, s)
         temperature = float(mp.llm_temperature if mp.llm_temperature is not None else 0.75)
-        searxng_url = normalize_searxng_url(s.searxng_base_url)
+        web_search = WebSearch(s)
         search_mode = mp.resolved_search_mode()
         use_native_search = search_mode == "native"
-        use_searxng_search = (search_mode == "searxng") and bool(searxng_url)
+        use_search_service = (search_mode == "searxng") and web_search.ready
         mcp_tools = (
             self._mcp_mgr.get_tools_for_profile(
                 prof.id if prof else None,
@@ -397,7 +395,7 @@ class AnthropicEngine(VoiceEngine):
             else []
         )
         mcp_tool_names = {t.full_name for t in mcp_tools}
-        enable_web_search = use_native_search or use_searxng_search
+        enable_web_search = use_native_search or use_search_service
         disable_thinking = bool(mp.llm_disable_thinking)
         supports_temperature = resolve_supports_temperature(model, mp.llm_supports_temperature)
         supports_disable_thinking = resolve_supports_disable_thinking(model, mp.llm_supports_disable_thinking)
@@ -451,7 +449,7 @@ class AnthropicEngine(VoiceEngine):
             if use_native_search and mcp_tools and search_alone in self._refused_tools:
                 use_native_search = enable_web_search = False
                 await self._refused_tools.tell(search_alone, callbacks)
-            offered = RefusedTools.about(mp.id, base_url, model, "native" if use_native_search else "searxng" if use_searxng_search else "", mcp_tool_names)
+            offered = RefusedTools.about(mp.id, base_url, model, "native" if use_native_search else "searxng" if use_search_service else "", mcp_tool_names)
             refused_now: list[tuple] = []
             without_tools = offered in self._refused_tools
             if without_tools:
@@ -474,8 +472,8 @@ class AnthropicEngine(VoiceEngine):
             ant_tools: list[dict[str, Any]] = []
             if use_native_search:
                 ant_tools.append(dict(ANTHROPIC_WEB_SEARCH_TOOL))
-            elif use_searxng_search:
-                ant_tools.append(dict(ANTHROPIC_SEARXNG_TOOL))
+            elif use_search_service:
+                ant_tools.append(web_search.tool("anthropic"))
             if mcp_tools:
                 ant_tools.extend(format_mcp_tools_anthropic(mcp_tools))
             if ant_tools and not without_tools:
@@ -492,7 +490,36 @@ class AnthropicEngine(VoiceEngine):
             cache_create_tokens = 0
             cache_read_tokens = 0
             has_server_usage = False
+            used = AnswerUsage()
             stop_reason, refused = "", False
+
+            def _build_usage(final_text: str, *, stopped: bool = False) -> dict[str, Any]:
+                cached = cache_create_tokens + cache_read_tokens
+                if stopped:
+                    eff_in, eff_out, estimated = used.when_stopped()
+                elif has_server_usage:
+                    eff_in, eff_out, estimated = server_in_tokens + cached, server_out_tokens, False
+                else:
+                    eff_in, eff_out, estimated = estimate_messages_tokens(effective_messages), estimate_tokens_for_text(final_text), True
+                eff_search = max(search_calls, 1 if used_web_search else 0)
+                est_cost = estimate_anthropic_cost_usd(
+                    model,
+                    eff_in - cached,
+                    eff_out,
+                    cache_creation_tokens=cache_create_tokens,
+                    cache_read_tokens=cache_read_tokens,
+                    search_calls=(eff_search if use_native_search else 0),
+                )
+                return {
+                    "model_profile_id": mp.id,
+                    "provider": "anthropic",
+                    "model": model,
+                    "input_tokens": eff_in,
+                    "output_tokens": eff_out,
+                    "search_calls": eff_search,
+                    "cost_usd": est_cost,
+                    "estimated": estimated,
+                }
 
             async def _consume_anthropic_sse(req_payload: dict[str, Any]) -> list[dict[str, Any]]:
                 nonlocal used_web_search, search_calls, server_in_tokens, server_out_tokens
@@ -528,6 +555,8 @@ class AnthropicEngine(VoiceEngine):
                             model=model,
                         )
 
+                    used.taken([{"content": sys_text}, *req_payload["messages"]])
+                    pipeline.usage_builder = _build_usage
                     async for line in resp.aiter_lines():
                         if not line or not line.startswith("data:"):
                             continue
@@ -544,9 +573,11 @@ class AnthropicEngine(VoiceEngine):
                         if ev_type == "message_start":
                             u = (ev.get("message") or {}).get("usage")
                             if isinstance(u, dict):
-                                server_in_tokens += int(u.get("input_tokens") or 0)
-                                cache_create_tokens += int(u.get("cache_creation_input_tokens") or 0)
-                                cache_read_tokens += int(u.get("cache_read_input_tokens") or 0)
+                                went_in, created, read = (int(u.get(key) or 0) for key in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
+                                server_in_tokens += went_in
+                                cache_create_tokens += created
+                                cache_read_tokens += read
+                                used.reported(went_in + created + read, 0)  # its output is the first token only: the total comes at the end
                                 if server_in_tokens or cache_create_tokens or cache_read_tokens:
                                     has_server_usage = True
                         elif ev_type == "content_block_start":
@@ -574,6 +605,7 @@ class AnthropicEngine(VoiceEngine):
                         elif ev_type == "content_block_delta":
                             delta = ev.get("delta") or {}
                             d_type = delta.get("type")
+                            used.wrote(delta.get("text"), delta.get("thinking"), delta.get("partial_json"))
                             if d_type == "text_delta" and not client_tool_blocks:
                                 txt = str(delta.get("text") or "")
                                 if not await pipeline.feed(txt):
@@ -592,6 +624,7 @@ class AnthropicEngine(VoiceEngine):
                                 if ot:
                                     server_out_tokens += ot
                                     has_server_usage = True
+                                    used.reported(0, ot)
                                 stu = u.get("server_tool_use")
                                 if isinstance(stu, dict):
                                     ws_reqs = int(stu.get("web_search_requests") or 0)
@@ -630,7 +663,7 @@ class AnthropicEngine(VoiceEngine):
                 return ordered_tools
 
             cut_off: dict[str, str] = {}  # what was asked of a tool, when it did not arrive whole
-            has_client_tools = use_searxng_search or bool(mcp_tools)
+            has_client_tools = use_search_service or bool(mcp_tools)
             max_tool_rounds = 2 if has_client_tools else 0
             persisted_rejected_caps: set[str] = set()
             for round_idx in range(max_tool_rounds + 1):
@@ -727,14 +760,10 @@ class AnthropicEngine(VoiceEngine):
                 tool_results: list[dict[str, Any]] = []
                 for tb in client_tools:
                     t_name = str(tb.get("name") or "")
-                    if t_name == "web_search" and use_searxng_search:
+                    if t_name == "web_search" and web_search.tool("anthropic") in payload.get("tools", ()):  # it can ask for what it was not offered
                         used_web_search = True
                         search_calls += 1
-                        q_str, res_txt = await execute_searxng_tool_call(
-                            searxng_url,
-                            tb.get("input") or {},
-                            max_results=s.searxng_max_results,
-                        )
+                        q_str, res_txt = await web_search.answer(tb.get("input") or {})
                         if q_str:
                             await callbacks.on_subtitle(tr("🔍 正在搜尋：{what}...", what=q_str[:24]), False, False)
                     elif t_name in mcp_tool_names and self._mcp_mgr is not None:
@@ -755,31 +784,6 @@ class AnthropicEngine(VoiceEngine):
                     {"role": "assistant", "content": client_tools},
                     {"role": "user", "content": tool_results},
                 ]
-
-            total_in = server_in_tokens + cache_create_tokens + cache_read_tokens
-
-            def _build_usage(final_text: str) -> dict[str, Any]:
-                eff_in = total_in if has_server_usage else estimate_messages_tokens(effective_messages)
-                eff_out = server_out_tokens if has_server_usage else estimate_tokens_for_text(final_text)
-                eff_search = max(search_calls, 1 if used_web_search else 0)
-                est_cost = estimate_anthropic_cost_usd(
-                    model,
-                    server_in_tokens if has_server_usage else eff_in,
-                    eff_out,
-                    cache_creation_tokens=cache_create_tokens,
-                    cache_read_tokens=cache_read_tokens,
-                    search_calls=(eff_search if use_native_search else 0),
-                )
-                return {
-                    "model_profile_id": mp.id,
-                    "provider": "anthropic",
-                    "model": model,
-                    "input_tokens": eff_in,
-                    "output_tokens": eff_out,
-                    "search_calls": eff_search,
-                    "cost_usd": est_cost,
-                    "estimated": not has_server_usage,
-                }
 
             # nothing is estimated for a question that was refused at once
             at_once = refused and round_idx == 0 and pipeline.ttft_sec is None and not has_server_usage

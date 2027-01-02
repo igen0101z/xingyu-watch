@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -74,6 +75,9 @@ def test_nothing_is_counted_or_shown_and_the_score_comes_back(client: TestClient
         assert until(watch, "profile_changed")[-1]["affection"]["score"] == 50
         assert shown(client)["score"] == 50
         assert "affection_updated" in talk(web)
+        end = time.monotonic() + 5
+        while score(client) == 50 and time.monotonic() < end:  # what was said is counted after the answer, maybe later than the rest
+            time.sleep(0.02)
         assert score(client) != 50
 
 

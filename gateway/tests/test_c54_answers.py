@@ -790,6 +790,9 @@ def test_what_was_said_before_stopping_is_not_part_of_the_next_question(on_the_w
         ws.send_bytes(b"\x00\x20" * 8000)
         watch.send("audio_end")
         watch.until("status:thinking")
+        end = time.monotonic() + 5
+        while len(live.lines[-1].got) < 3 and time.monotonic() < end:  # the service is told after the watch
+            time.sleep(0.02)
         assert [s.split()[0] for s in live.lines[-1].got] == ["start", "sound", "end"]
 
 

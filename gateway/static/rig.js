@@ -71,7 +71,10 @@ const T = L.rig;
   const pose = portrait.pose;
 
   let currentAvatarId = "";
+  let asked = ""; // the one that was asked for: on the table, or on its way there
+  let choice = 0; // counts what was asked for: only the last of them comes on the table
   let rig = null;
+  let incomplete = false; // some of its pictures did not come
 
   let canvasMode = "track"; // "track" | "pan"
   let showWatchMask = true;
@@ -96,31 +99,64 @@ const T = L.rig;
     if (!(await drawings.refresh())) return;
     setAccent(drawings.active()?.theme_color);
     // Removed in another window, or the first ones have just come
-    if (!drawings.has(currentAvatarId) && (currentAvatarId || drawings.first())) loadRig(drawings.has(drawings.active()?.avatar_id) ? drawings.active().avatar_id : drawings.first());
+    if (!drawings.has(asked) && rig && drawings.has(currentAvatarId)) { // it was on its way: the one from before stays
+      stay();
+      showToast(T.unreadable, true);
+    } else if (!drawings.has(asked) && (asked || drawings.first())) loadRig(drawings.has(drawings.active()?.avatar_id) ? drawings.active().avatar_id : drawings.first());
+    else if (rig && incomplete && drawings.version(currentAvatarId) > rig.version) { // downloaded again. What was moved stays
+      rig.version = drawings.version(currentAvatarId);
+      drawLayers();
+    }
   }
 
   // ---------------- Load & Save Rig ----------------
   const parts = () => ({ framing: rig.framing, physics: rig.physics, layers: rig.layers });
   let kept = ""; // what the Gateway has of the one on the table
+  let given = ""; // what was on the table when another one was chosen: that may go
   const keep = () => { kept = JSON.stringify(parts()); };
   const unsaved = () => !!rig && JSON.stringify(parts()) !== kept;
   window.hasUnsaved = unsaved; // the console around this page asks before it loads itself again
 
+  const stay = () => { choice += 1; asked = currentAvatarId; }; // what is on its way does not come any more
   let asking = false;
   async function change(id, gone = false) {
-    if (asking || (id === currentAvatarId && rig)) return; // the same one again would only throw away what was changed
-    if (!gone && unsaved()) {
+    if (asking || (id === asked && rig && !incomplete)) return; // the same one again would only throw away what was changed
+    stay(); // nothing comes behind the question
+    if (id === asked && rig && !incomplete) return; // not the other one after all
+    if (!gone && unsaved() && drawings.has(currentAvatarId)) {
       asking = true; // also while it is being saved: a second choice would come in between
       const answer = await drawings.askToLeave();
-      let stay = !answer;
-      if (answer === "save") do stay = !(await saveAndSync()); while (!stay && unsaved()); // something was moved meanwhile
+      let no = !answer;
+      if (answer === "save") do no = !(await saveAndSync()); while (!no && unsaved()); // something was moved meanwhile
       asking = false;
-      if (stay) return;
+      if (no) return;
     }
+    given = rig ? JSON.stringify(parts()) : "";
     await loadRig(id);
   }
 
   async function loadRig(avatarId) {
+    const mine = ++choice;
+    asked = avatarId;
+    const res = avatarId && (await fetch(`/api/rigs/${encodeURIComponent(avatarId)}`).catch(() => null));
+    if (res?.status === 401) {
+      showToast(T.signIn, true);
+      setTimeout(() => { location.href = "/"; }, 1200);
+      return;
+    }
+    const data = avatarId && (await res?.json().catch(() => null));
+    if (mine !== choice) return; // another one was chosen in the meantime, or this one once more
+    const wrong = !avatarId || data?.rig?.layers ? "" : !data ? T.noAnswer : res.ok ? T.unreadable : (typeof data.detail === "string" && data.detail) || T.failed;
+    if (rig && drawings.has(currentAvatarId)) {
+      if (wrong) { // the one from before stays
+        stay();
+        return showToast(wrong, true);
+      }
+      if (unsaved() && JSON.stringify(parts()) !== given) { // moved since then: as if it was chosen only now
+        stay();
+        return change(avatarId);
+      }
+    }
     currentAvatarId = avatarId;
     drawings.pick(avatarId);
     els.reimport.hidden = !avatarId;
@@ -131,26 +167,26 @@ const T = L.rig;
 
     els.emptyOverlay.classList.toggle("hidden", !!avatarId);
     if (!avatarId) return;
-    const res = await fetch(`/api/rigs/${encodeURIComponent(avatarId)}`);
-    if (res.status === 401) {
-      showToast(T.signIn, true);
-      setTimeout(() => { location.href = "/"; }, 1200);
-      return;
-    }
-    const data = await res.json();
-    if (currentAvatarId !== avatarId) return; // another one was chosen in the meantime
-    if (!data.exists || !data.rig) return setStatus(T.unreadable, true);
+    if (wrong) return setStatus(wrong, true);
 
     rig = data.rig;
     ensureAnchors(rig);
     els.btnDeleteRig.classList.toggle("hidden", drawings.builtin(avatarId));
     els.staysNote.classList.toggle("hidden", !drawings.builtin(avatarId));
-    setStatus(T.facts(rig.layers.length, rig.canvas_w, rig.canvas_h));
 
     syncControlsFromRig();
     renderLayerList();
     keep();
-    await portrait.load(rig, `/api/rigs/${currentAvatarId}/assets`);
+    await drawLayers();
+  }
+
+  async function drawLayers() {
+    incomplete = false;
+    setStatus(T.facts(rig.layers.length, rig.canvas_w, rig.canvas_h));
+    const { missing } = await portrait.load(rig, `/api/rigs/${currentAvatarId}/assets`);
+    if (!missing) return;
+    incomplete = true;
+    setStatus(T.incomplete(missing, rig.layers.length), true);
   }
 
   function autoFrameFace() {
@@ -238,48 +274,56 @@ const T = L.rig;
 
   async function importFiles(fileList) {
     if (!fileList || fileList.length === 0) return;
-    const fd = new FormData(), id = currentAvatarId;
+    const fd = new FormData(), id = asked; // the one that was chosen last, also when it is not here yet
     Array.from(fileList).forEach((f) => fd.append("files", f, f.name));
     els.fileInput.value = ""; // so that the same file can be chosen again
     if (asking) return;
     asking = true;
     const yes = await drawings.askToReplace();
     asking = false;
-    if (!yes) return;
-    setStatus(T.reading);
+    if (!yes || id !== asked) return; // it did not come, or it was removed in another window
+    if (id === currentAvatarId) setStatus(T.reading);
     const res = await fetch(`/api/rigs/${encodeURIComponent(id)}/import`, { method: "POST", headers: OURS, body: fd }).catch(() => null);
     const data = (await res?.json().catch(() => null)) || {};
-    if (id !== currentAvatarId) return void drawings.refresh(); // another one was chosen in the meantime
-    if (!res?.ok || !data.ok) {
-      setStatus(!res ? T.noAnswer : (typeof data.detail === "string" && data.detail) || T.importFailed, true);
-      return;
+    const wrong = res?.ok && data.ok ? "" : !res ? T.noAnswer : (typeof data.detail === "string" && data.detail) || T.importFailed;
+    if (id !== currentAvatarId) { // another one is on the table
+      if (wrong) return showToast(wrong, true);
+      if (id === asked) loadRig(id); // what is on its way can be the one from before
+      return void drawings.refresh();
     }
+    if (wrong) return setStatus(wrong, true);
     portrait.clear();
     rig = data.rig;
     ensureAnchors(rig);
-    setStatus(T.facts(rig.layers.length, rig.canvas_w, rig.canvas_h));
     syncControlsFromRig();
     renderLayerList();
     keep();
-    await portrait.load(rig, `/api/rigs/${currentAvatarId}/assets`);
+    await drawLayers();
     showToast(T.imported);
     drawings.refresh();
   }
 
+  let saves = 0, newest = 0; // how many were sent, and the last of them that worked
   /** Whether it was saved. The Gateway tells the watch by itself. */
   async function saveAndSync() {
     if (!rig) {
       showToast(T.importFirst, true);
       return false;
     }
-    const body = JSON.stringify(parts());
-    const res = await fetch(`/api/rigs/${encodeURIComponent(currentAvatarId)}`, { method: "POST", headers: { ...OURS, "Content-Type": "application/json" }, body }).catch(() => null);
+    const body = JSON.stringify(parts()), saved = rig, id = currentAvatarId, mine = ++saves;
+    const res = await fetch(`/api/rigs/${encodeURIComponent(id)}`, { method: "POST", headers: { ...OURS, "Content-Type": "application/json" }, body }).catch(() => null);
     const data = await res?.json().catch(() => null);
     if (!res?.ok || !data) {
       showToast((typeof data?.detail === "string" && data.detail) || T.saveFailed, true);
       return false;
     }
-    kept = body;
+    if (rig !== saved) { // another one is on the table, or this one came again, perhaps as it was before
+      if (id === asked) loadRig(id);
+    } else if (mine > newest) {
+      newest = mine;
+      kept = body;
+      rig.version = data.rig.version; // a newer one than this was made by somebody else
+    }
     showToast(data.watch_count > 0 ? T.savedToWatch : T.savedForLater);
     return true;
   }
@@ -460,7 +504,7 @@ const T = L.rig;
     if (ev.origin !== location.origin) return;
     if (ev.data?.type === "drawings") offerDrawings(ev.data);
     if (ev.data?.type === "refresh_profiles") refreshDrawings();
-    if (ev.data?.type === "show_drawing" && ev.data.id !== currentAvatarId && drawings.has(ev.data.id)) change(ev.data.id);
+    if (ev.data?.type === "show_drawing" && ev.data.id !== asked && drawings.has(ev.data.id)) change(ev.data.id);
   });
   parent.postMessage({ type: "studio_ready" }, location.origin); // it listens only now, which is after the page has loaded
 
